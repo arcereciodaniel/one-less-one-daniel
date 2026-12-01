@@ -26,7 +26,7 @@ const modules=["dashboard","plan","movements","debts","shared","capital","projec
    page.on("pageerror",e=>errors.push(e.message));
    await page.route("**/*",route=>{const u=route.request().url();if(u===root||u===root+"index.html")return route.fulfill({contentType:"text/html",body:launcher});if(u===old||u===old+"index.html")return route.fulfill({contentType:"text/html",body:pageHtml});requests.push(u);return route.abort()});
    await page.addInitScript(({entries,origin})=>{if(location.origin===origin&&!localStorage.getItem("olo_v17_daniel_data_v1"))for(const [k,v] of Object.entries(entries))localStorage.setItem(k,v)},{origin:H.ORIGIN,entries:{[H.LEGACY]:source,[H.SOURCE]:source,[H.ACTIVE]:active}});
-   await page.goto(root);await page.waitForURL(old);
+   await page.goto(old);await page.waitForURL(old);
    await page.locator(".olo-original-header").waitFor();
    assert.equal(await page.title(),"One Less One");assert.equal(await page.locator(".olo-original-header .brand-version:visible").count(),0);
    assert.equal(await page.locator("style#v17-native-module-css").count(),1);assert.equal(await page.locator("style#v17-original-design").count(),1);

@@ -92,9 +92,9 @@ test("three historical cross-outflow category links retain original category, ty
  invalid.movements[0].categoryId="unknown";assert(F.adaptLegacy(invalid,adapter).issues.some(x=>x.code==="movement-category-review"));
 });
 
-test("public entrypoint redirects to V17; original V16 stays byte-identical in archive",()=>{
+test("public entrypoint offers guarded V16 recovery; original V16 stays byte-identical",()=>{
  const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),P=require("../scripts/build-v17-production-site.cjs"),dir=fs.mkdtempSync(path.join(os.tmpdir(),"olo-native-entry-"));
- try{P.build(dir);assert.match(fs.readFileSync(path.join(dir,"index.html"),"utf8"),/location\.replace\(new URL\("\.\/v17\/"/);assert(fs.readFileSync(path.join(dir,"v16.html")).equals(fs.readFileSync(path.join(__dirname,"../index.html"))));assert(fs.readFileSync(path.join(dir,"lab/index.html")).equals(fs.readFileSync(path.join(__dirname,"../lab/index.html"))))}finally{fs.rmSync(dir,{recursive:true,force:true})}
+ try{P.build(dir);assert.match(fs.readFileSync(path.join(dir,"index.html"),"utf8"),/recuperar-v16\.html/);assert.match(fs.readFileSync(path.join(dir,"recuperar-v16.html"),"utf8"),/Recuperar V16 con mis datos actuales/);assert(fs.readFileSync(path.join(dir,"v16.html")).equals(fs.readFileSync(path.join(__dirname,"../index.html"))));assert(fs.readFileSync(path.join(dir,"lab/index.html")).equals(fs.readFileSync(path.join(__dirname,"../lab/index.html"))))}finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
 
 test("V17.1 interval budgets persist in the original overlay without invented dates or double counting",()=>{
@@ -186,4 +186,22 @@ test("Consolidated category display uses historical FX, a single budget and one 
  assert.equal(crc.length,2);assert.equal(crc[0].plannedMinor,20000000);assert.equal(crc[0].actualMinor,15100000);assert.equal(crc[0].remainingMinor,4900000);assert.equal(usd[0].plannedMinor,40000);assert.equal(usd[0].actualMinor,30200);
  assert.equal(B.totals(p,rates,"CRC","Pago deuda").actual,15100000);assert.equal(JSON.stringify(p),before);
  delete p.actuals[1].fxSell;assert.equal(B.categoryRows(p,rates,"CRC")[0].actualMinor,null);assert.equal(B.totals(p,rates,"CRC","Pago deuda").actual,null);
+});
+
+test("V16 rollback retains current native records and both snapshots, rejects divergent copies and overlays",()=>{
+ const R=require("../src/experimental/v16-rollback.cjs");
+ const old=JSON.stringify({version:6.2,settings:{fx:500},periods:[{key:"p",date:"2026-11-14",categoryBudgets:{card:85000}}],categories:[{id:"card",name:"Tarjeta",type:"Pago deuda"}],debts:[{id:"d",name:"Tarjeta"}],movements:[{id:"m1",type:"Ingreso",date:"2026-11-14",amount:300000,currency:"CRC"}]});
+ const raw={...JSON.parse(old),v17MigrationRehearsal:{format:"v17-private-lab-v1",importDate:"2026-11-27"}};
+ raw.movements.push({id:"m2",type:"Pago deuda",date:"2026-11-29",amount:40000,currency:"CRC",debtId:"d",period:"p"},{id:"m3",type:"Gasto",date:"2026-11-29",amount:25,currency:"USD",fxBuy:490,fxSell:510,mobilePilotId:"mobile-record-123456"});
+ raw.v17ProductionMobileReceipts=[{id:"mobile-record-123456",signature:"receipt"}];
+ const active=JSON.stringify(raw),rows=new Map([[R.LEGACY,old],[R.ACTIVE,active],[R.SOURCE,old],[R.AUTO,"token"]]),io={read:k=>rows.get(k)??null,write:(k,v)=>rows.set(k,v),remove:k=>rows.delete(k)};
+ assert.throws(()=>R.prepare(old+" ",active,old),/independientes/);
+ assert.throws(()=>R.prepare(old,JSON.stringify({...raw,v16AssignmentOverlay:{version:1,replacements:[],added:[{}]}}),old),/exclusivas/);
+ assert.throws(()=>R.prepare(old,JSON.stringify({...raw,v17CashCommitmentLinks:[{}]}),old),/exclusivos/);
+ const draft=R.prepare(old,active,old);assert.equal(draft.counts.movements,3);
+ R.commit(io,draft);const result=JSON.parse(rows.get(R.LEGACY));
+ for(const k of ["movements","periods","categories","debts","settings","v17ProductionMobileReceipts"])assert.deepEqual(result[k],raw[k]);
+ assert.equal(rows.get(R.BACK),old);assert.equal(rows.get(R.ABACK),active);assert.equal(rows.get(R.ACTIVE),active);assert.equal(rows.has(R.AUTO),false);
+ assert.equal(rows.get(R.MARK),"complete");assert.throws(()=>H.source(io),/V16 está activa/);
+ assert.throws(()=>R.commit(io,draft),/ya fue realizada/);
 });
