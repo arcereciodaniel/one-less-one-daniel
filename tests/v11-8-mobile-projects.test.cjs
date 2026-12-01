@@ -10,12 +10,16 @@ const desktopHtml=fs.readFileSync("index.html","utf8"),
  phoneHtml=fs.readFileSync("mobile-pilot/public/index.html","utf8"),
  phoneScript=fs.readFileSync("mobile-pilot/public/app.js","utf8");
 const today=new Date().toISOString().slice(0,10);
-const month=today.slice(0,7),quarter=month.slice(0,4)+"-T"+(Math.floor((Number(month.slice(5,7))-1)/3)+1);
+// Use the actual salary cycle of the fixture date (14th/28th), including month boundaries.
+const dateDay=Number(today.slice(8,10));
+const month=dateDay>=28?new Date(Date.UTC(Number(today.slice(0,4)),Number(today.slice(5,7)),1)).toISOString().slice(0,7):today.slice(0,7);
+const fortnight=dateDay>=14&&dateDay<28?2:1;
+const quarter=month.slice(0,4)+"-T"+(Math.floor((Number(month.slice(5,7))-1)/3)+1);
 const PROJECT="trip-v11-8-japan-2026",BUCKET="trip-v11-8-hotels",ARCHIVED="trip-v11-8-archived";
 function sample(){
  return {version:6.2,categorySchemaVersion:1,incomeSchemaVersion:1,
  settings:{fx:500,fxBuy:490,fxSell:510,fxDate:today,fxCheckedOn:today,fxSource:"manual",displayCurrency:"CRC"},
- periods:[{key:month+"-Q2",quarter,n:2,budgetMonth:month,fortnight:2,date:today,
+ periods:[{key:month+"-Q"+fortnight,quarter,n:fortnight,budgetMonth:month,fortnight,date:today,
   opening:500000,openingCurrency:"CRC",income:0,otherIncome:0,budgets:{},categoryBudgets:{}}],
  movementSeq:0,movements:[],movementAudit:[],reconciliations:[],
  categories:[

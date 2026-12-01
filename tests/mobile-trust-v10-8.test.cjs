@@ -10,7 +10,11 @@ const pilot=fs.readFileSync("mobile-pilot/desktop.js","utf8");
 const key="daniel_finanzas_local_v1";
 const isoOffset=days=>new Date(Date.now()+days*86400000).toISOString().slice(0,10);
 const today=isoOffset(0),historical=isoOffset(-2),older=isoOffset(-3);
-const month=historical.slice(0,7),quarter=month.slice(0,4)+"-T"+(Math.floor((+month.slice(5,7)-1)/3)+1);
+// Use the actual salary cycle of the fixture date (14th/28th), including month boundaries.
+const dateDay=Number(historical.slice(8,10));
+const month=dateDay>=28?new Date(Date.UTC(Number(historical.slice(0,4)),Number(historical.slice(5,7)),1)).toISOString().slice(0,7):historical.slice(0,7);
+const fortnight=dateDay>=14&&dateDay<28?2:1;
+const quarter=month.slice(0,4)+"-T"+(Math.floor((+month.slice(5,7)-1)/3)+1);
 const entry=(id,type,currency,amount,extra={})=>({
  id,movement:{type,date:historical,currency,amount,description:"Prueba "+type,...extra}
 });
@@ -29,7 +33,7 @@ async function boot({items,history=[],failAckOnce=false}={}){
   version:6.2,categorySchemaVersion:1,incomeSchemaVersion:1,
   settings:{fx:555,fxBuy:550,fxSell:560,fxDate:today,fxCheckedOn:today,fxSource:"manual",
    displayCurrency:"CRC",fxHistory:history},
-  periods:[{key:month+"-Q2",n:2,quarter,budgetMonth:month,fortnight:2,date:historical,
+  periods:[{key:month+"-Q"+fortnight,n:fortnight,quarter,budgetMonth:month,fortnight,date:historical,
    opening:350000,openingCurrency:"CRC",income:0,otherIncome:0,budgets:{},categoryBudgets:{}}],
   categories:[{id:"cat-income",name:"Ingresos extra",type:"Ingreso",sort:10,active:true,budgetable:true},
    {id:"cat-expense",name:"Alimentación",type:"Gasto",sort:20,active:true,budgetable:true}],
