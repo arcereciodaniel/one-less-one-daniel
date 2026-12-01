@@ -7,6 +7,14 @@ function boot(seed){
  const errors=[],vc=new VirtualConsole();vc.on("jsdomError",e=>errors.push(String(e.stack||e)));
  const dom=new JSDOM(html,{url:"https://example.com/",runScripts:"outside-only",pretendToBeVisual:true,virtualConsole:vc});
  const w=dom.window;
+ // The fixture exercises a salary-calendar change effective November 2026.
+ // The application deliberately leaves months prior to the current month untouched.
+ const NativeDate=w.Date;
+ const fixtureNow=new NativeDate(2026,10,26,12,0,0).getTime();
+ w.Date=class FixtureDate extends NativeDate {
+   constructor(...args){super(...(args.length?args:[fixtureNow]));}
+   static now(){return fixtureNow;}
+ };
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true};
  w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event("close"))};
  w.HTMLElement.prototype.scrollIntoView=function(){};
