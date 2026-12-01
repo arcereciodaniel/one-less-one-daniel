@@ -35,6 +35,13 @@ const seed={
 };
 const test=boot(seed),{w,errors,read}=test,d=w.document;
 assert.deepEqual(errors,[],"Sin errores de arranque");
+// This scenario is explicitly about November, not the runner's current payroll month.
+function selectFixtureMonth(){
+ const level=d.getElementById("planLevel"),month=d.getElementById("planMonth");
+ level.value="month";level.dispatchEvent(new w.Event("change",{bubbles:true}));
+ month.value="2026-11";assert.equal(month.value,"2026-11");
+ month.dispatchEvent(new w.Event("change",{bubbles:true}));
+}
 d.querySelector("#nav [data-view=movements]").click();
 d.getElementById("toggleMovementComposer").click();
 d.querySelector("[data-one-action=goal]").click();
@@ -47,6 +54,7 @@ assert.equal(saved.reserveMovements.length,1);
 assert.equal(saved.reserveMovements[0].budgetCategoryId,"cat-save");
 assert.equal(saved.movements.length,0,"No crear gasto duplicado");
 d.querySelector("#nav [data-view=plan]").click();
+selectFixtureMonth();
 const budgetHtml=d.getElementById("planMonths").textContent;
 assert(/Ahorro e inversión/.test(budgetHtml));
 assert(/Ahorrado:/.test(budgetHtml),"El presupuesto debe reflejar el aporte");
@@ -74,6 +82,7 @@ const unlink=read();
 assert.equal(unlink.reserveMovements.length,2);
 assert.equal(unlink.reserveMovements[1].budgetCategoryId,"","Una operación puede quedar desvinculada");
 d.querySelector("#nav [data-view=plan]").click();
+selectFixtureMonth();
 assert(/Ahorrado:/.test(d.getElementById("planMonths").textContent));
 assert.deepEqual(errors,[]);
 test.dom.window.close();
