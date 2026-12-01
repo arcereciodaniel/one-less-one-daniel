@@ -94,7 +94,7 @@ test("three historical cross-outflow category links retain original category, ty
 
 test("public entrypoint offers guarded V16 recovery; original V16 stays byte-identical",()=>{
  const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),P=require("../scripts/build-v17-production-site.cjs"),dir=fs.mkdtempSync(path.join(os.tmpdir(),"olo-native-entry-"));
- try{P.build(dir);assert.match(fs.readFileSync(path.join(dir,"index.html"),"utf8"),/recuperar-v16\.html/);assert.match(fs.readFileSync(path.join(dir,"recuperar-v16.html"),"utf8"),/Recuperar V16 con mis datos actuales/);assert(fs.readFileSync(path.join(dir,"v16.html")).equals(fs.readFileSync(path.join(__dirname,"../index.html"))));assert(fs.readFileSync(path.join(dir,"lab/index.html")).equals(fs.readFileSync(path.join(__dirname,"../lab/index.html"))))}finally{fs.rmSync(dir,{recursive:true,force:true})}
+ try{P.build(dir);assert.match(fs.readFileSync(path.join(dir,"index.html"),"utf8"),/recuperar-v12\.html/);assert.match(fs.readFileSync(path.join(dir,"recuperar-v16.html"),"utf8"),/Recuperar V16 con mis datos actuales/);assert(fs.readFileSync(path.join(dir,"v16.html")).equals(fs.readFileSync(path.join(__dirname,"../index.html"))));assert(fs.readFileSync(path.join(dir,"lab/index.html")).equals(fs.readFileSync(path.join(__dirname,"../lab/index.html"))))}finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
 
 test("V17.1 interval budgets persist in the original overlay without invented dates or double counting",()=>{
@@ -204,4 +204,28 @@ test("V16 rollback retains current native records and both snapshots, rejects di
  assert.equal(rows.get(R.BACK),old);assert.equal(rows.get(R.ABACK),active);assert.equal(rows.get(R.ACTIVE),active);assert.equal(rows.has(R.AUTO),false);
  assert.equal(rows.get(R.MARK),"complete");assert.throws(()=>H.source(io),/V16 está activa/);
  assert.throws(()=>R.commit(io,draft),/ya fue realizada/);
+});
+
+test("V12 rollback keeps latest native ledger, blocks incompatible flexible budgets and preserves both copies",()=>{
+ const R=require("../src/experimental/v16-rollback.cjs"),V=require("../src/experimental/v12-rollback.cjs");
+ const legacy=JSON.stringify({version:6.2,settings:{fx:500},periods:[{key:"2026-11-Q2",date:"2026-11-14",budgetMonth:"2026-11",fortnight:2,categoryBudgets:{card:85000}}],categories:[{id:"card",name:"Tarjeta",type:"Pago deuda"}],debts:[{id:"d",name:"Tarjeta"}],movements:[]});
+ const a={...JSON.parse(legacy),v17MigrationRehearsal:{format:"v17-private-lab-v1",importDate:"2026-11-27"}};
+ a.movements.push({id:"m1",type:"Pago deuda",date:"2026-11-20",amount:40000,currency:"CRC",debtId:"d",period:"2026-11-Q2"});
+ const active=JSON.stringify(a),rows=new Map([[R.LEGACY,legacy],[R.ACTIVE,active],[R.SOURCE,legacy]]),io={read:k=>rows.get(k)??null,write:(k,v)=>rows.set(k,v),remove:k=>rows.delete(k)};
+ assert.throws(()=>V.validate({...a,v15WeeklyAllocations:[{}]}),/reconciliación/);
+ assert.throws(()=>V.validate({...a,periods:[{...a.periods[0],periodKind:"flexible"}]}),/flexibles/);
+ const d=V.inspect(io);assert.equal(d.mode,"v17");V.commit(io,d);
+ const saved=JSON.parse(rows.get(R.LEGACY));assert.deepEqual(saved.movements,a.movements);assert.deepEqual(saved.periods,a.periods);
+ assert.equal(rows.get(V.BACK),legacy);assert.equal(rows.get(V.ABACK),active);assert.equal(rows.get(R.ACTIVE),active);
+ assert.equal(rows.get(V.MARK),"complete");assert.equal(rows.get(R.MARK),"complete");
+ assert.throws(()=>V.commit(io,d),/ya está activa/);
+ const after={...saved,movements:[...saved.movements,{id:"m2",type:"Ingreso",date:"2026-11-25",amount:300000,currency:"CRC"}]};
+ rows.set(R.LEGACY,JSON.stringify(after));rows.delete(V.MARK);assert.equal(V.inspect(io).mode,"native");assert.equal(V.inspect(io).counts.movements,2);
+});
+test("packaged V12.1.3 is exact original with matching mobile assets",()=>{
+ const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),cp=require("node:child_process"),P=require("../scripts/build-v17-production-site.cjs"),dir=fs.mkdtempSync(path.join(os.tmpdir(),"olo-v12-"));
+ try{P.build(dir);for(const rel of ["index.html","site.webmanifest","mobile-pilot/desktop.js","mobile-pilot/desktop.css","mobile-pilot/public/split-fare.js"]){assert(fs.readFileSync(path.join(dir,"v12",rel)).equals(cp.execFileSync("git",["show","e82b7924e9d3acc5288048adff6604b2242185c3:"+rel],{maxBuffer:20*1024*1024})),rel);}
+ assert.match(fs.readFileSync(path.join(dir,"v12/index.html"),"utf8"),/brand-version">v12\.1\.3/);
+ assert.match(fs.readFileSync(path.join(dir,"recuperar-v12.html"),"utf8"),/Recuperar V12 con mis datos actuales/);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
