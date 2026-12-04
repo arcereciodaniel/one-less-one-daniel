@@ -204,14 +204,46 @@ function appendReconciliation(base,local,remote,asOf){
  }catch{return deny("financial_validation")}
 }
 
-export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,encryptedCache,sessionPolicy,sessionClock=()=>Math.floor(Date.now()/1000),clock=()=>new Date().toISOString()}={}){
+export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,encryptedCache,sessionPolicy,deviceLifecycle,sessionClock=()=>Math.floor(Date.now()/1000),clock=()=>new Date().toISOString()}={}){
  const u=new URL(origin),p=new URL(productionOrigin);
  check(scope==="lab"&&["daniel","glory"].includes(profile)&&u.origin===origin&&p.origin===productionOrigin&&u.protocol==="https:"&&p.protocol==="https:"&&u.hostname!==p.hostname,"Lab identity required");
  check(typeof authorize==="function"&&typeof backup?.prepare==="function"&&typeof backup?.verifyFile==="function","Explicit authorization and backup dependencies required");
  check(sessionPolicy===undefined||sessionPolicy==="strict-encrypted-lab"&&encryptedCache&&typeof sessionClock==="function","Strict encrypted Lab session required");
  const strict=sessionPolicy==="strict-encrypted-lab";
- let closed=false,cache,binding,expires,lastTime;
- function lock(){closed=true;binding=undefined;cache?.close()}
+ const doc=deviceLifecycle?.document??globalThis.document,win=deviceLifecycle?.window??globalThis.window;
+ const IDLE=300;
+ let closed=false,cache,binding,expires,lastTime,lastActivity,timer;
+ const cleanup=[];
+ function lock(){
+  if(closed)return;closed=true;binding=undefined;cache?.close();
+  if(timer!==undefined)clearTimeout(timer);
+  for(const dispose of cleanup.splice(0))dispose();
+ }
+ function timeAllowed(now){return Number.isSafeInteger(now)&&now>=0&&(lastTime===undefined||now>=lastTime)&&(lastActivity===undefined||now-lastActivity<IDLE)}
+ function enforceDevice(){
+  if(closed)return;
+  try{const now=sessionClock();if(!timeAllowed(now)||expires!==undefined&&now>=expires||doc?.visibilityState==="hidden")lock();}catch{lock()}
+ }
+ function schedule(){
+  if(timer!==undefined)clearTimeout(timer);
+  if(!closed&&win&&lastActivity!==undefined){
+   const now=sessionClock(),until=Math.min(lastActivity+IDLE,expires??lastActivity+IDLE);
+   timer=setTimeout(()=>{enforceDevice();if(!closed)schedule()},Math.max(1,(until-now)*1000));
+   timer?.unref?.();
+  }
+ }
+ function listen(target,event,fn){
+  if(!target?.addEventListener)return;
+  target.addEventListener(event,fn);cleanup.push(()=>target.removeEventListener(event,fn));
+ }
+ function installDevice(){
+  if(!strict)return;
+  const activity=e=>{if(e.isTrusted!==true)return;enforceDevice();if(!closed){lastActivity=sessionClock();schedule()}};
+  listen(doc,"visibilitychange",()=>{if(doc.visibilityState!=="visible")lock()});
+  listen(doc,"freeze",lock);listen(win,"pagehide",lock);listen(win,"offline",lock);
+  for(const e of ["pointerdown","keydown","touchstart"])listen(doc,e,activity);
+  enforceDevice();schedule();
+ }
  async function authorized(){
   check(!closed,"Application locked");
   try{
@@ -219,8 +251,8 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
    check(!closed&&actor?.profile===profile&&Array.isArray(actor.scopes)&&actor.scopes.includes("lab"),"Lab authorization required");
    if(strict){
     const now=sessionClock();
-    check(Number.isSafeInteger(now)&&now>=0&&(lastTime===undefined||now>=lastTime)&&typeof actor.sessionBinding==="string"&&/^[a-f0-9]{64}$/.test(actor.sessionBinding)&&Number.isSafeInteger(actor.expiresAt)&&actor.expiresAt>now&&actor.expiresAt-now<=28800,"Strict session authorization required");
-    if(binding===undefined){binding=actor.sessionBinding;expires=actor.expiresAt}
+    check(timeAllowed(now)&&doc?.visibilityState!=="hidden"&&typeof actor.sessionBinding==="string"&&/^[a-f0-9]{64}$/.test(actor.sessionBinding)&&Number.isSafeInteger(actor.expiresAt)&&actor.expiresAt>now&&actor.expiresAt-now<=28800,"Strict session authorization required");
+    if(binding===undefined){binding=actor.sessionBinding;expires=actor.expiresAt;lastActivity=now}
     check(binding===actor.sessionBinding&&expires===actor.expiresAt,"Session changed; authorization required");
     lastTime=now;
    }
@@ -229,10 +261,10 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  }
  await authorized();
  const network=fetcher??globalThis.fetch;
- const transport=createTransport({origin,profile,scope,fetcher:strict?async(url,init)=>{await authorized();const response=await network(url,init);await authorized();return response}:fetcher});
+ const transport=createTransport({origin,profile,scope,fetcher:strict?async(url,init)=>{await authorized();const headers=new Headers(init.headers);headers.set("X-OLO-Session-Binding",binding);const response=await network(url,{...init,headers});await authorized();return response}:fetcher});
  // Explicit synthetic opt-in only. No automatic migration or plaintext fallback.
  cache=await openLocalLedger({profile,scope,indexedDB,encrypted:encryptedCache});
- try{await authorized()}catch(e){cache.close();throw e}
+ try{await authorized();installDevice();check(!closed,"Application locked")}catch(e){lock();cache.close();throw e}
  async function state(){await authorized();const s=await cache.load();await authorized();return s}
  function summary(s){return {profile,scope,generation:s.generation,revision:s.revision,pending:!!s.pending,queued:!!s.queued,empty:working(s)===null}}
  async function view(asOf,preferences={},requestedModule="dashboard",movementQuery={}){
