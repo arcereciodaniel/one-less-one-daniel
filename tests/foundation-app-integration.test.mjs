@@ -557,3 +557,39 @@ test("F5.3.4c: occupied archive blocks another reconciliation without removing e
  assert.equal(review.status,"preview_ready");assert.equal(review.applyAllowed,false);
  await assert.rejects(applyPreview(a,review),/archive occupied/);assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),4);
 });
+
+test("F5.3.4d: lost receipt recovered by read-only lookup even after server advances",async t=>{
+ const x=await setup(t),idb=new IDBFactory(),a=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("create")});
+ await seed(a);x.drop();assert.equal((await a.synchronize()).status,"connection");assert.equal(count(x.d),1);
+ await x.a.synchronize();await add(x.a,movement("synthetic-receipt-remote",1000));await x.a.synchronize();
+ a.lock();const b=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock")});
+ assert.deepEqual(await b.recoverSyncReceipt(),{status:"accepted",revision:1,pending:false});assert.equal(count(x.d),2);
+ assert.equal((await b.synchronize()).status,"synced");assert.equal((await b.view(asOf)).financial.operatingBalance.evidenceCRC,99000);
+});
+test("F5.3.4d: superseded operation can reconcile after authoritative receipt lookup",async t=>{
+ const {x,a,p}=await independentDraft(t);assert(p.applyAllowed);
+ assert.equal((await a.synchronize()).status,"conflict");assert.equal((await a.previewSyncReconciliation({asOf})).applyAllowed,false);
+ const before=await a.view(asOf);assert.deepEqual(await a.recoverSyncReceipt(),{status:"superseded",pending:true,reviewRequired:true});
+ const v=await a.view(asOf);assert.equal(v.financial.operatingBalance.evidenceCRC,before.financial.operatingBalance.evidenceCRC);
+ const review=await a.previewSyncReconciliation({asOf});assert(review.applyAllowed);assert.equal(count(x.d),2);
+ await applyPreview(a,review);assert.equal((await a.synchronize()).status,"synced");assert.equal(count(x.d),3);assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,94000);
+});
+test("F5.3.4d: unresolved operation and offline or unauthorized lookup retain draft",async t=>{
+ const x=await setup(t),a=await x.open({indexedDB:new IDBFactory(),encryptedCache:encryptedOptions("create")});await seed(a);
+ x.offline(true);assert.equal((await a.synchronize()).status,"connection");const before=await a.view(asOf);
+ assert.equal((await a.recoverSyncReceipt()).status,"connection");x.offline(false);
+ assert.equal((await a.recoverSyncReceipt()).status,"unresolved");assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),0);
+ x.actor("glory");await assert.rejects(a.recoverSyncReceipt(),/authorization/);x.actor("daniel");assert.deepEqual(await a.view(asOf),before);
+});
+test("F5.3.4d: accepted receipt promotes queued draft, superseded receipt with queue preserves both",async t=>{
+ const x=await setup(t),a=await x.open({indexedDB:new IDBFactory(),encryptedCache:encryptedOptions("create")});
+ await seed(a);await a.synchronize();await add(a,movement("synthetic-receipt-first",1000));
+ x.hook(async()=>{await add(a,movement("synthetic-receipt-queued",2000))});x.drop();assert.equal((await a.synchronize()).status,"connection");
+ assert.deepEqual(await a.recoverSyncReceipt(),{status:"accepted",revision:2,pending:true});
+ assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,97000);await a.synchronize();
+ const b=await x.open({indexedDB:new IDBFactory(),encryptedCache:encryptedOptions("create")});await b.synchronize();
+ await add(a,movement("synthetic-receipt-winner",3000));await a.synchronize();
+ await add(b,movement("synthetic-receipt-loser",4000));assert.equal((await b.synchronize()).status,"conflict");
+ await add(b,movement("synthetic-receipt-later",5000));const before=await b.view(asOf);
+ assert(before.queued);assert.equal((await b.recoverSyncReceipt()).status,"queued_review_required");assert.deepEqual(await b.view(asOf),before);assert.equal(count(x.d),4);
+});
