@@ -72,7 +72,7 @@ function usedOperationId(ledger,id){
  }
  return false;
 }
-function futurePlan(ledger,audit,asOf){
+function futurePlan(ledger,audit,asOf,paydays){
  // Only explicit assignments in wholly future periods. Current-period
  // remaining and project commitments are not inferred or counted twice.
  const base=audit.operatingBalance.status==="review_required"?null:audit.operatingBalance.evidenceCRC;
@@ -93,7 +93,19 @@ function futurePlan(ledger,audit,asOf){
   balance=valid&&balance!==null?balance+income-expense:null;
   return {date:p.date,period:budgetKey(p),incomeCRC:valid?income:null,expenseCRC:valid?expense:null,endingCRC:balance};
  });
- return {baseCRC:base,rows,estimated:true,note:"Escenario con asignaciones explícitas de períodos futuros completos, desde el efectivo auditado de hoy. No incluye el resto del período actual, movimientos futuros ya registrados ni compromisos de proyectos por separado; no es una proyección de liquidez completa. USD a tasa actual explícita."};
+ // Keep original future-only projection for comparison. The adaptive variant
+ // deducts only the active period's remaining expenses, not all monthly
+ // commitments that already appear in the later period rows.
+ const available=availableReadModel(ledger,audit,asOf,paydays);
+ const active=ledger.periods.filter(p=>dateOK(p.date)&&p.date<=asOf).sort((a,b)=>b.date.localeCompare(a.date))[0];
+ const futureRecords=["movements","reserveMovements","reconciliations"].some(k=>(ledger[k]||[]).some(r=>dateOK(r.date)&&r.date>asOf));
+ let adaptive={status:"review_required",currentPendingCRC:null,rows:[]};
+ if(available.status==="estimated"&&active&&!futureRecords){
+  const currentPendingCRC=available.rows.filter(r=>r.period===budgetKey(active)).reduce((n,r)=>n+r.pendingCRC,0);
+  // Unreceived income from the active period is intentionally excluded.
+  adaptive={status:"estimated",currentPendingCRC,currentEndingCRC:base-currentPendingCRC,rows:rows.map(r=>({...r,endingCRC:r.endingCRC===null?null:r.endingCRC-currentPendingCRC})),note:"Resta únicamente los egresos pendientes del período actual. Los períodos posteriores se incluyen una vez. No supone ingresos pendientes del período actual ni agrega compromisos de proyectos por separado."};
+ }
+ return {baseCRC:base,rows,adaptive,estimated:true,note:"Escenario con asignaciones explícitas de períodos futuros completos, desde el efectivo auditado de hoy. No incluye el resto del período actual, movimientos futuros ya registrados ni compromisos de proyectos por separado; no es una proyección de liquidez completa. USD a tasa actual explícita."};
 }
 function availableReadModel(ledger,audit,asOf,paydays){
  const unavailable=(reason,extra={})=>({status:"review_required",reason,availableCRC:null,pendingCRC:null,balanceCRC:null,...extra});
@@ -357,7 +369,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
   const configuration=resolveProfilePreferences({context,ledger,preferences});
   const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule,movementQuery}):null;
-  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?{...budgetReadModel(ledger,audit,asOf,budgetQuery),calendar:calendarModel(ledger,asOf,configuration.payDays)}:null,capitalForm:["capital","projects"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?capitalModel(ledger,asOf,requestedModule):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?{...dashboardReadModel(ledger,engine,audit,asOf,configuration.payDays,dashboardQuery),collectionReminders:configuration.visibleModules.includes("shared")?specializedModel(ledger,asOf,"shared").charges.filter(c=>c.remaining>0&&dateOK(c.dueDate)&&c.dueDate<=new Date(Date.parse(asOf+"T00:00:00Z")+7*86400000).toISOString().slice(0,10)).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)).map(c=>({id:c.id,person:c.person,description:c.description,dueDate:c.dueDate,remaining:c.remaining,currency:c.currency})):[]}:null,futurePlan:requestedModule==="future"&&configuration.visibleModules.includes("future")?futurePlan(ledger,audit,asOf):null,displayRate:explicitDisplayRate(ledger),financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
+  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?{...budgetReadModel(ledger,audit,asOf,budgetQuery),calendar:calendarModel(ledger,asOf,configuration.payDays)}:null,capitalForm:["capital","projects"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?capitalModel(ledger,asOf,requestedModule):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?{...dashboardReadModel(ledger,engine,audit,asOf,configuration.payDays,dashboardQuery),collectionReminders:configuration.visibleModules.includes("shared")?specializedModel(ledger,asOf,"shared").charges.filter(c=>c.remaining>0&&dateOK(c.dueDate)&&c.dueDate<=new Date(Date.parse(asOf+"T00:00:00Z")+7*86400000).toISOString().slice(0,10)).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)).map(c=>({id:c.id,person:c.person,description:c.description,dueDate:c.dueDate,remaining:c.remaining,currency:c.currency})):[]}:null,futurePlan:requestedModule==="future"&&configuration.visibleModules.includes("future")?futurePlan(ledger,audit,asOf,configuration.payDays):null,displayRate:explicitDisplayRate(ledger),financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
  // Exact source bytes, explicit empty-cache rehearsal only. No automatic migration.
