@@ -758,3 +758,26 @@ test("Foundation Lab: split editing preserves historic exchange rate, exact allo
  const password="synthetic split audit phrase",p=await x.a.prepareBackup({password,expectedGeneration:v.generation}),b=await backup.verifyFile({file:new File([p.text],p.id),password,profile:"daniel",scope:"lab",expectedId:p.id});
  const l=JSON.parse(b.raw);assert.deepEqual(l.foundationCashAudit[0].before.splits,m.splits);assert.equal(l.foundationCashAudit.length,3);assert.equal(l.movementSeq,1);
 });
+
+test("Foundation Lab: debt terms are separate from cash and explicit payment breakdown is exact",async t=>{
+ const x=await setup(t),data=fixture();data.categories.push({id:"debt",name:"Debt",type:"Pago deuda"});await seed(x.a,JSON.stringify(data));
+ const cmd=async command=>x.a.specializedCommand({command,asOf,expectedGeneration:(await x.a.view(asOf)).generation});
+ const id="synthetic-terms-card";
+ await cmd({kind:"createDebt",id,name:"Synthetic card terms",type:"Tarjeta",currency:"CRC",amount:50000,minimum:5000,limit:100000,annualRate:28.5,dueDay:15});
+ const before=await x.a.view(asOf,{},"debts");assert.equal(before.financial.operatingBalance.evidenceCRC,100000);
+ assert.deepEqual(before.specializedForm.debts[0].terms,{minimum:5000,limit:100000,annualRate:28.5,dueDay:15});
+ await assert.rejects(cmd({kind:"updateDebtTerms",id:"synthetic-invalid-terms",debtId:id,installment:2000}),/only applies/);
+ await assert.rejects(cmd({kind:"updateDebtTerms",id:"synthetic-invalid-day",debtId:id,dueDay:32}),/Invalid due day/);
+ await cmd({kind:"updateDebtTerms",id:"synthetic-update-terms",debtId:id,minimum:4500,dueDay:20});
+ const changed=await x.a.view(asOf,{},"debts");assert.equal(changed.financial.operatingBalance.evidenceCRC,100000);assert.equal(changed.specializedForm.debts[0].remaining,50000);
+ const payment={kind:"debtPayment",id:"synthetic-explicit-pay",debtId:id,amount:10000,principal:8000,interest:1800,fees:200,categoryId:"debt",period:"p"};
+ await assert.rejects(cmd({...payment,fees:300}),/must equal payment/);
+ await cmd(payment);
+ await cmd({kind:"debtPayment",id:"synthetic-unclassified-pay",debtId:id,amount:2000,principal:1500,categoryId:"debt",period:"p"});
+ const v=await x.a.view(asOf,{},"debts");assert.equal(v.specializedForm.debts[0].remaining,40500);assert.equal(v.financial.operatingBalance.evidenceCRC,88000);
+ assert.deepEqual(v.specializedForm.debts[0].payments,{paid:12000,principal:9500,interest:1800,fees:200,unclassified:500});
+ const password="synthetic debt terms audit",p=await x.a.prepareBackup({password,expectedGeneration:v.generation}),b=await backup.verifyFile({file:new File([p.text],p.id),password,profile:"daniel",scope:"lab",expectedId:p.id});
+ const l=JSON.parse(b.raw);assert.equal(l.foundationSpecializedAudit[1].record.before.minimum,5000);assert.equal(l.foundationSpecializedAudit[1].record.after.minimum,4500);
+ assert.equal(l.movements[0].interestAmount,1800);assert.equal(l.movements[0].feeAmount,200);assert.equal(l.movements.length,2);
+ assert.equal(count(x.d),0);
+});
