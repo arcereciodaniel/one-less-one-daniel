@@ -828,3 +828,32 @@ test("Foundation Lab: collection due dates and safe metadata edits preserve orig
  assert.equal((await x.a.view(asOf,{modules:{shared:true}})).dashboard.collectionReminders.length,0);
  assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,110000);assert.equal(count(x.d),0);
 });
+
+test("Foundation Lab: target and commitment edits and unlink preserve operating cash and recorded spending",async t=>{
+ const x=await setup(t);await seed(x.a);
+ const cmd=async command=>x.a.capitalCommand({command,asOf,expectedGeneration:(await x.a.view(asOf)).generation});
+ const reserve="synthetic-target-reserve",project="synthetic-edit-project",plan="synthetic-edit-plan",link="synthetic-edit-link",m=movement("synthetic-linked-expense",2000);
+ await cmd({kind:"createReserve",id:reserve,name:"Goal",type:"goal",target:20000,budgetCategoryId:"food"});
+ await cmd({kind:"reserveTransfer",id:"synthetic-goal-funding",reserveId:reserve,type:"Aporte",amount:5000});
+ await cmd({kind:"updateReserve",id:"synthetic-target-update",reserveId:reserve,name:"New goal",target:30000});
+ const rv=await x.a.view(asOf,{},"capital");assert.equal(rv.capitalForm.reserves[0].balance,5000);assert.equal(rv.capitalForm.reserves[0].target,30000);assert.equal(rv.financial.operatingBalance.evidenceCRC,95000);
+ await cmd({kind:"createProject",id:project,name:"Trip",budget:20000,currency:"CRC"});
+ await cmd({kind:"createPlan",id:plan,projectId:project,name:"Hotel",amount:10000,dueDate:"2026-12-10"});
+ await add(x.a,m);await cmd({kind:"linkProject",id:link,projectId:project,planId:plan,movementId:m.id});
+ const before=await x.a.view(asOf,{modules:{projects:true}},"projects");
+ await assert.rejects(cmd({kind:"updatePlan",id:"synthetic-plan-too-low",projectId:project,planId:plan,name:"Hotel",amount:1000,dueDate:"2026-12-11"}),/below matched/);
+ await cmd({kind:"updatePlan",id:"synthetic-plan-update",projectId:project,planId:plan,name:"Hotel revised",amount:12000,dueDate:"2026-12-11"});
+ let v=await x.a.view(asOf,{modules:{projects:true}},"projects");assert.equal(v.capitalForm.projects[0].plans[0].remaining,10000);
+ await assert.rejects(cmd({kind:"unlinkProject",id:"synthetic-unlink-rejected",projectId:project,linkId:link}),/Explicit unlink/);
+ await cmd({kind:"unlinkProject",id:"synthetic-unlink-confirmed",projectId:project,linkId:link,confirmation:"unlink-synthetic-project-expense"});
+ v=await x.a.view(asOf,{modules:{projects:true}},"projects");assert.equal(v.capitalForm.projects[0].links,0);assert.equal(v.capitalForm.projects[0].plans[0].remaining,12000);assert(v.capitalForm.movements.some(r=>r.id===m.id));
+ assert.deepEqual(v.financial.budget,before.financial.budget);assert.equal(v.financial.operatingBalance.evidenceCRC,93000);assert.equal(count(x.d),0);
+});
+test("Foundation Lab: adaptive projection deducts active remaining commitments without deducting future period twice",async t=>{
+ const x=await setup(t),data=fixture();data.settings.payDays={first:14,second:28};
+ data.periods.push({key:"q2",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,quarter:"2026-T4",opening:null,categoryBudgets:{food:30000}});
+ await seed(x.a,JSON.stringify(data));await add(x.a,movement("synthetic-adaptive-expense",5000));
+ const v=await x.a.view(asOf,{modules:{future:true}},"future");assert.equal(v.futurePlan.baseCRC,95000);
+ assert.equal(v.futurePlan.adaptive.status,"estimated");assert.equal(v.futurePlan.adaptive.currentPendingCRC,15000);assert.equal(v.futurePlan.adaptive.currentEndingCRC,80000);assert.equal(v.futurePlan.adaptive.rows[0].endingCRC,50000);assert.equal(v.futurePlan.rows[0].endingCRC,65000);
+ assert.equal((await x.a.view(asOf)).generation,v.generation);assert.equal(count(x.d),0);
+});
