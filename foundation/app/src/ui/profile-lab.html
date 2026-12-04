@@ -11,7 +11,13 @@
 #olo-profile-lab .lab-dashboard-grid table{width:100%;font-size:.8rem}
 #olo-profile-lab .lab-dashboard-grid th,#olo-profile-lab .lab-dashboard-grid td{padding:8px 10px}
 #olo-profile-lab .lab-dashboard-grid .num{font-variant-numeric:tabular-nums;white-space:nowrap}
-#olo-profile-lab .lab-dashboard-grid .lab-analysis-stack{display:grid;gap:12px;min-width:0}
+#olo-profile-lab .lab-dashboard-grid .lab-analysis-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;max-width:100%}
+#olo-profile-lab .lab-analysis-stack>*{min-width:0;max-width:100%;box-sizing:border-box}
+#olo-profile-lab .lab-analysis-stack .table-wrap{display:block;width:100%;min-width:0;max-width:100%;overflow-x:auto}
+#olo-profile-lab .lab-analysis-stack table{min-width:420px;table-layout:auto}
+#olo-profile-lab .lab-analysis-stack svg{max-width:100%}
+#olo-profile-lab .lab-analysis-stack h2,#olo-profile-lab .lab-analysis-stack p{overflow-wrap:anywhere}
+
 #olo-profile-lab details>summary{cursor:pointer;overflow-wrap:anywhere}
 #olo-profile-lab progress{width:100%;accent-color:var(--text)}
 #olo-profile-lab #labSecurityPanel{display:grid;gap:8px}
