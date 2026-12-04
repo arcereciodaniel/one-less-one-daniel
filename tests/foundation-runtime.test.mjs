@@ -242,3 +242,24 @@ test("F5.3.5b: server rejects a strict binding from a different same-profile ses
  assert.equal((await x.call("/api/v1/lab/ledger","PUT",a.cookie,h,raw(1))).status,201);
  assert.equal(count(x.d),1);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
 });
+
+test("F5.4: same-profile migration evidence preserves every field, compares supplied financial controls, never authorizes import",async t=>{
+ const x=await setup(t);
+ for(const profile of ["daniel","glory"]){
+  const login=await x.login(profile),client=signedClient(x,t,new IDBFactory(),login.cookie),copy=await verifiedSyntheticCopy(client,profile);
+  const m=createLegacyMigration({profile,authorize:client.authorize,backup:S});
+  const args={file:copy.file,password:copy.password,sourceProfile:profile,sourceScope:"production",confirmed:true,asOf:auditDate,expectedSourceSHA256:copy.report.sourceSHA256,expectedSourceBackupId:copy.report.sourceBackupId,labFile:copy.labFile,labPassword:copy.labPassword,expectedLabId:copy.id,confirmation:"review-migration-evidence-only"};
+  const no=await m.reviewAcceptance(args);assert.equal(no.status,"observations_required");assert(no.modules.every(r=>r.exact&&!r.financialParityVerified));assert.equal(no.privateImportAllowed,false);
+  const d=profile==="daniel",observations={profile,asOf:auditDate,sourceSHA256:copy.report.sourceSHA256,operatingBalanceCRC:d?95000:190000,budgetActualCRC:[{period:"p",categoryId:"food",amountCRC:d?5000:10000}],counts:copy.report.counts,payDays:d?{first:14,second:28}:{first:15,second:30},displayCurrency:d?"CRC":"USD"};
+  const yes=await m.reviewAcceptance({...args,observations});assert.equal(yes.status,"observations_matched");assert(yes.controls.every(r=>r.status==="matched"));assert.equal(yes.observationProvenanceVerified,false);assert.equal(yes.financialParityVerified,false);assert.equal(yes.releaseAllowed,false);
+  assert(yes.modules.find(r=>r.module==="other").fields.some(r=>r.field==="opaque"&&r.exact));
+  const mismatch=await m.reviewAcceptance({...args,observations:{...observations,operatingBalanceCRC:0,budgetActualCRC:[]}});
+  assert.equal(mismatch.status,"financial_review_required");assert.equal(mismatch.controls.find(r=>r.name==="operatingBalanceCRC").status,"mismatch");assert.equal(mismatch.controls.find(r=>r.name==="budgetActualCRC").status,"mismatch");
+  await assert.rejects(m.reviewAcceptance({...args,observations:{...observations,profile:d?"glory":"daniel"}}),/Observation identity/);
+  await assert.rejects(m.reviewAcceptance({...args,observations:{...observations,budgetActualCRC:[...observations.budgetActualCRC,...observations.budgetActualCRC]}}),/Duplicate/);
+  const changed=JSON.parse(copy.raw);changed.movements[0].amount++;
+  const altered=await S.prepare({raw:JSON.stringify(changed),password:copy.labPassword,profile,scope:"lab"});
+  await assert.rejects(m.reviewAcceptance({...args,labFile:new File([altered.text],altered.id),expectedLabId:altered.id}),/differs/);
+ }
+ assert.equal(count(x.d),0);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
+});
