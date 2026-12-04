@@ -9,10 +9,10 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  const get=s=>root.querySelector(s),all=s=>[...root.querySelectorAll(s)];
  const prefs=await openProfilePreferences({profile,authorize,indexedDB});
  const status=get("#profileStatus"),body=get("#profileContent"),settings=get("#oneSettingsDialog"),modules=get("#modulesDialog");
- let closed=false,busy=false,active="dashboard",snapshot=null,current=null;
+ let closed=false,busy=false,active="dashboard",snapshot=null,current=null,movementQuery={};
  const controller=new AbortController(),signal=controller.signal;
  const text=(id,value)=>{get("#"+id).textContent=value};
- function clear(){snapshot=null;current=null;body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
+ function clear(){snapshot=null;current=null;movementQuery={};body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
  function lock(){if(closed)return;closed=true;controller.abort();prefs.close();app.lock();clear()}
  const listen=(el,event,fn)=>el.addEventListener(event,fn,{signal});
  function card(label,value){
@@ -45,15 +45,26 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   field("amount","Monto","number").step="0.01";fields.amount.min="0.01";fields.amount.required=true;
   field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]]);field("categoryId","Categoría","",[]);field("period","Período","",f.periods.map(p=>[p.key,p.date+" · "+(p.budgetMonth||"")]));
   field("description","Descripción","text").maxLength=500;
+  field("account","Cuenta","text").maxLength=500;
+  field("paymentMethod","Medio de pago","text").maxLength=500;
   field("fxBuy","Compra histórica","number").step="0.01";field("fxSell","Venta histórica","number").step="0.01";field("fxDate","Fecha de tasa","date");
   const fill=()=>{fields.categoryId.replaceChildren();for(const c of f.categories.filter(c=>c.type===fields.type.value)){const o=el("option",c.name);o.value=c.id;fields.categoryId.append(o)}};
   const period=()=>{const p=f.periods.filter(p=>p.date<=fields.date.value).sort((a,b)=>b.date.localeCompare(a.date))[0];if(p)fields.period.value=p.key};
   const fx=()=>{for(const k of ["fxBuy","fxSell","fxDate"]){fields[k].parentElement.hidden=fields.currency.value!=="USD";fields[k].required=fields.currency.value==="USD"}};
-  fill();period();fx();fields.type.onchange=fill;fields.date.onchange=period;fields.currency.onchange=fx;
+  const split=el("details",undefined,"card");split.append(el("summary","Dividir gasto entre categorías"));
+  const splitRows=el("div"),splitAdd=el("button","Agregar categoría","btn secondary");splitAdd.type="button";split.append(splitRows,splitAdd);form.append(split);
+  function splitLine(){
+   if(splitRows.children.length>=20)return;
+   const row=el("div",undefined,"form-grid"),c=el("select"),a=el("input"),remove=el("button","Quitar","btn secondary");c.setAttribute("aria-label","Categoría de división");a.setAttribute("aria-label","Monto de división");a.type="number";a.min=".01";a.step=".01";remove.type="button";
+   for(const cat of f.categories.filter(x=>x.type==="Gasto")){const o=el("option",cat.name);o.value=cat.id;c.append(o)}
+   row.append(c,a,remove);splitRows.append(row);remove.onclick=()=>{if(splitRows.children.length>2)row.remove()};
+  }
+  splitLine();splitLine();splitAdd.onclick=splitLine;
+  fill();period();fx();fields.type.onchange=()=>{fill();split.hidden=fields.type.value!=="Gasto";if(split.hidden)split.open=false};fields.date.onchange=period;fields.currency.onchange=fx;
   const submit=el("button","Guardar movimiento","btn");submit.type="submit";const notice=el("p","","muted");notice.setAttribute("role","status");form.append(submit,notice);
   const generation=snapshot.generation;let id=crypto.randomUUID();
   form.onsubmit=async e=>{e.preventDefault();if(busy||closed)return;submit.disabled=true;busy=true;
-   try{const m={id,date:fields.date.value,type:fields.type.value,amount:Number(fields.amount.value),currency:fields.currency.value,categoryId:fields.categoryId.value,period:fields.period.value,description:fields.description.value};if(m.currency==="USD")Object.assign(m,{fxBuy:Number(fields.fxBuy.value),fxSell:Number(fields.fxSell.value),fxDate:fields.fxDate.value});await app.addCashMovement({movement:m,expectedGeneration:generation,asOf});await refresh()}
+   try{const m={id,date:fields.date.value,type:fields.type.value,amount:Number(fields.amount.value),currency:fields.currency.value,categoryId:fields.categoryId.value,period:fields.period.value,description:fields.description.value,account:fields.account.value,paymentMethod:fields.paymentMethod.value};if(split.open&&!split.hidden){m.splits=[...splitRows.children].map(r=>({categoryId:r.querySelector("select").value,amount:Number(r.querySelector("input").value)}));m.categoryId=m.splits[0].categoryId}if(m.currency==="USD")Object.assign(m,{fxBuy:Number(fields.fxBuy.value),fxSell:Number(fields.fxSell.value),fxDate:fields.fxDate.value});await app.addCashMovement({movement:m,expectedGeneration:generation,asOf});await refresh()}
    catch(err){if(/authorization|locked/i.test(err.message))lock();else notice.textContent="No se guardó: "+err.message}finally{busy=false;submit.disabled=false}
   };body.append(form);
   if(f.editable.length){const section=el("section",undefined,"card");section.append(el("h2","Editar movimientos registrados en Foundation"));
@@ -177,6 +188,20 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   commit.onclick=async()=>{if(closed||busy||!approved||approved.text!==input.value)return;busy=true;commit.disabled=true;try{await app.commitMobile({...approved,expectedGeneration:approved.generation,asOf,confirmation:"confirm-lab-mobile-draft"});await refresh()}catch(e){if(/authorization|locked/i.test(e.message))lock();else out.textContent=e.message}finally{busy=false;approved=null}};
   section.append(el("p","Importación manual de borradores de prueba; no es una conexión activa con Atajos.","muted"));body.append(section);
  }
+ function renderMovementFilters(model){
+  const form=el("form",undefined,"card"),grid=el("div",undefined,"form-grid"),q=model.query;form.append(el("h2","Filtrar movimientos"),grid);
+  const fields={};
+  function field(k,label,type,options){
+   const w=el("div",undefined,"field"),l=el("label",label),n=el(options?"select":"input");n.id="filter-"+k;l.htmlFor=n.id;
+   if(options){for(const [value,text] of options){const o=el("option",text);o.value=value;n.append(o)}}else{n.type=type;if(type==="date")n.max=asOf;else n.maxLength=120}
+   n.value=q[k]||"";fields[k]=n;w.append(l,n);grid.append(w);
+  }
+  field("from","Desde","date");field("to","Hasta","date");field("type","Tipo","",[["","Todos"],...["Ingreso","Gasto","Pago deuda","Movimiento patrimonial"].map(x=>[x,x])]);field("categoryId","Categoría","",[["","Todas"],...model.filterCategories.map(c=>[c.id,c.name])]);field("search","Buscar descripción o cuenta","search");
+  const apply=el("button","Aplicar filtros","btn secondary"),clear=el("button","Limpiar filtros","btn secondary"),notice=el("p","","muted");apply.type="submit";clear.type="button";notice.setAttribute("role","status");form.append(apply,clear,notice);
+  function run(next){if(busy||closed)return;if(next.from&&next.to&&next.from>next.to){notice.textContent="Revisá el rango de fechas.";return}return action(async()=>{movementQuery=next})}
+  form.onsubmit=e=>{e.preventDefault();run({...Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value])),page:0})};clear.onclick=()=>run({});
+  body.append(form);
+ }
  function render(){
   if(closed)return;
   const cfg=snapshot.configuration;
@@ -196,11 +221,11 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    if(snapshot.dashboard){
     const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
     charts.append(drawChart("Presupuesto vs. real · "+d.month,d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
-    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(el("p",d.flowNote,"muted"));
+    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(card("Presupuesto restante del mes",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
    }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
-   if(active==="movements"){renderCashForm();renderMobile()}
+   if(active==="movements"){renderMovementFilters(snapshot.moduleView);renderCashForm();renderMobile()}
    if(["capital","projects"].includes(active))renderCapital();
    if(active==="future")renderScenario();
    if(active==="plan")renderBudgetForm();
@@ -214,7 +239,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    for(const column of model.columns){const th=document.createElement("th");th.scope="col";th.textContent=column;tr.append(th)}thead.append(tr);table.append(thead);
    const tbody=document.createElement("tbody");
    for(const row of model.rows){const tr=document.createElement("tr");for(const value of row){const td=document.createElement("td");if(value&&typeof value==="object"){td.className="num";td.textContent=new Intl.NumberFormat("es-CR",{style:"currency",currency:value.currency}).format(value.amount)}else td.textContent=value===null?"—":String(value);tr.append(td)}tbody.append(tr)}
-   table.append(tbody);wrap.append(table);section.append(wrap);body.append(section);
+   table.append(tbody);wrap.append(table);section.append(wrap);if(active==="movements"){const nav=el("div",undefined,"table-head"),prev=el("button","Anterior","btn secondary"),next=el("button","Siguiente","btn secondary");prev.disabled=model.page===0;next.disabled=(model.page+1)*model.limit>=model.total;prev.onclick=()=>action(async()=>{movementQuery={...model.query,page:model.page-1}});next.onclick=()=>action(async()=>{movementQuery={...model.query,page:model.page+1}});nav.append(prev,el("span","Página "+(model.page+1)+" de "+Math.max(1,Math.ceil(model.total/model.limit)),"muted"),next);section.append(nav)}body.append(section);
    const note=document.createElement("p");note.className="muted";note.textContent=model.note;body.append(note);
    if(!model.rows.length){const empty=document.createElement("p");empty.className="empty";empty.textContent="Sin registros para mostrar.";body.append(empty)}
   }else{
@@ -222,7 +247,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   }
  }
  async function refresh(){
-  const p=await prefs.load(),v=await app.view(asOf,p,active);
+  const p=await prefs.load(),v=await app.view(asOf,p,active,movementQuery);
   if(closed)return;
   if(v.profile!==profile||v.scope!=="lab")throw Error("Profile mismatch");
   current=p;snapshot=v;render();
@@ -238,7 +263,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  try{await refresh()}catch(e){lock();throw e}
  for(const b of all("[data-theme-choice]"))listen(b,"click",()=>update({theme:b.dataset.themeChoice}));
  for(const b of all("[data-display-currency]"))listen(b,"click",()=>update({displayCurrency:b.dataset.displayCurrency}));
- for(const b of all("#nav [data-view]"))listen(b,"click",()=>action(async()=>{active=b.dataset.view}));
+ for(const b of all("#nav [data-view]"))listen(b,"click",()=>action(async()=>{if(active!==b.dataset.view)movementQuery={};active=b.dataset.view}));
  for(const input of all("[data-profile-module]"))listen(input,"change",()=>update({modules:{[input.dataset.profileModule]:input.checked}}));
  listen(get("#manageModulesBtn"),"click",()=>action(async()=>{await app.view(asOf,current);modules.showModal()}));
  listen(get("#oneSettingsBtn"),"click",()=>action(async()=>{await app.view(asOf,current);settings.showModal()}));

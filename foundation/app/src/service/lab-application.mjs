@@ -29,11 +29,25 @@ function editable(ledger,m){
 function cashInput(ledger,asOf){
  return {categories:ledger.categories.filter(c=>["Ingreso","Gasto"].includes(c.type)&&c.active!==false).map(c=>({id:c.id,name:c.name,type:c.type})),periods:ledger.periods.filter(p=>dateOK(p.date)).map(p=>({key:p.key||p.quarter+"-"+p.n,date:p.date,budgetMonth:p.budgetMonth})),editable:ledger.movements.filter(m=>m.date<=asOf&&editable(ledger,m)).map(m=>({id:m.id,date:m.date,type:m.type,amount:m.amount,currency:m.currency,categoryId:m.categoryId,period:m.period,description:m.description||"",fxBuy:m.fxBuy,fxSell:m.fxSell,fxDate:m.fxDate}))};
 }
+function validateSplits(ledger,m){
+ if(m.splits===undefined)return [];
+ check(Array.isArray(m.splits)&&m.splits.length>=2&&m.splits.length<=20&&m.type==="Gasto","Only expenses with 2–20 split categories supported");
+ check(validMoney(m.amount)&&m.amount>0,"Split amount requires exact cents");
+ const ids=new Set();let total=0;
+ for(const x of m.splits){
+  check(obj(x)&&Object.keys(x).every(k=>["categoryId","amount"].includes(k))&&typeof x.categoryId==="string"&&validMoney(x.amount)&&x.amount>0&&!ids.has(x.categoryId),"Invalid or duplicate split category");
+  check(ledger.categories.filter(c=>c.id===x.categoryId&&c.type==="Gasto"&&c.active!==false).length===1,"Invalid split expense category");
+  ids.add(x.categoryId);total+=Math.round(x.amount*100);
+  check(Number.isSafeInteger(total),"Split amount exceeds limit");
+ }
+ check(total===Math.round(m.amount*100)&&m.categoryId===m.splits[0].categoryId,"Split amounts must equal total; primary category must be first");
+ return structuredClone(m.splits);
+}
 function validateCash(ledger,m,asOf){
  check(obj(m)&&dateOK(asOf)&&dateOK(m.date)&&m.date<=asOf&&["Ingreso","Gasto"].includes(m.type),"Invalid movement date or type");
  check(typeof m.amount==="number"&&Number.isFinite(m.amount)&&m.amount>0&&m.amount<=Number.MAX_SAFE_INTEGER/100&&["CRC","USD"].includes(m.currency),"Invalid movement amount or currency");
  check(typeof m.id==="string"&&/^[A-Za-z0-9_-]{16,80}$/.test(m.id),"Stable movement ID required");
- check(Object.keys(m).every(k=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate"].includes(k)),"Specialized movement not supported");
+ check(Object.keys(m).every(k=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","splits"].includes(k)),"Specialized movement not supported");
  for(const k of ["description","account","paymentMethod"])check(m[k]===undefined||typeof m[k]==="string"&&m[k].length<=500,"Invalid movement text");
  const cats=ledger.categories.filter(c=>c.id===m.categoryId&&c.type===m.type&&c.active!==false),periods=ledger.periods.filter(p=>(p.key||p.quarter+"-"+p.n)===m.period);
  check(cats.length===1&&periods.length===1,"Invalid category or period");
@@ -41,6 +55,7 @@ function validateCash(ledger,m,asOf){
  const next=ledger.periods.map(p=>p.date).filter(d=>dateOK(d)&&d>period.date).sort()[0];check(!next||m.date<next,"Movement outside assigned period; review manually");
  check(!(ledger.reconciliations||[]).some(r=>!dateOK(r.date)||r.date>=m.date),"Movement at or before reconciliation requires review");
  check(recordedCRC(m,m.type==="Ingreso"?"receive":"pay").value!==null,"Historical conversion requires review");
+ validateSplits(ledger,m);
  return {category:cats[0].name,quarter:period.quarter||""};
 }
 function requireAudit(ledger,asOf){
@@ -68,7 +83,9 @@ function dashboardReadModel(ledger,engine,audit,asOf){
  const ordinary=monthly.filter(m=>["Ingreso","Gasto","Pago deuda"].includes(m.type)||(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso"));
  let income=0,outflow=0,reimbursements=0,valid=audit.operatingBalance.status!=="review_required";
  for(const m of ordinary){const refund=m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso",receive=m.type==="Ingreso"||refund;if(m.financedDebtId&&m.type==="Gasto")continue;const r=recordedCRC(m,receive?"receive":"pay");if(r.value===null){valid=false;continue}if(refund)reimbursements+=r.value;else if(receive)income+=r.value;else outflow+=r.value}
- return {month,budget:rows,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",reimbursements:valid?reimbursements:null,flowNote:"Movimientos del mes; reembolsos separados de ingresos, excluye transferencias de reservas y compras financiadas."};
+ const planned=rows.every(r=>Number.isFinite(r.plan))?rows.reduce((n,r)=>n+r.plan,0):null;
+ const spent=rows.every(r=>Number.isFinite(r.actual))&&audit.budget.status!=="review_required"?rows.reduce((n,r)=>n+r.actual,0):null;
+ return {month,budget:rows,budgetRemaining:planned!==null&&spent!==null?planned-spent:null,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",reimbursements:valid?reimbursements:null,flowNote:"Movimientos del mes; reembolsos separados de ingresos, excluye transferencias de reservas y compras financiadas."};
 }
 
 
@@ -123,14 +140,14 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  function lock(){closed=true;cache.close()}
  async function state(){await authorized();const s=await cache.load();await authorized();return s}
  function summary(s){return {profile,scope,generation:s.generation,revision:s.revision,pending:!!s.pending,queued:!!s.queued,empty:working(s)===null}}
- async function view(asOf,preferences={},requestedModule="dashboard"){
+ async function view(asOf,preferences={},requestedModule="dashboard",movementQuery={}){
   const s=await state(),raw=working(s);
   const actor=await authorize();await authorized();
   const context=createProfileContext({actor,scope});check(context.profile===profile,"Lab authorization required");
   if(raw===null)return {...summary(s),financial:null,configuration:resolveProfilePreferences({context,ledger:{settings:{}},preferences}),displayRate:null};
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
   const configuration=resolveProfilePreferences({context,ledger,preferences});
-  const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule}):null;
+  const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule,movementQuery}):null;
   const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,capitalForm:["capital","projects"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?capitalModel(ledger,asOf,requestedModule):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
@@ -148,7 +165,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(typeof movement.amount==="number"&&Number.isFinite(movement.amount)&&movement.amount>0&&movement.amount<=Number.MAX_SAFE_INTEGER/100&&["CRC","USD"].includes(movement.currency),"Invalid movement amount or currency");
   check(typeof movement.id==="string"&&/^[A-Za-z0-9_-]{16,80}$/.test(movement.id),"Stable movement ID required");
   check(typeof movement.categoryId==="string"&&typeof movement.period==="string","Explicit category and period required");
-  check(Object.keys(movement).every(k=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate"].includes(k)),"Specialized movement not supported");
+  check(Object.keys(movement).every(k=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","splits"].includes(k)),"Specialized movement not supported");
   const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
   const ledger=parse(working(s));
   check(!usedOperationId(ledger,movement.id),"Movement ID already recorded");
@@ -168,7 +185,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(typeof createdAt==="string"&&Number.isFinite(Date.parse(createdAt))&&new Date(createdAt).toISOString()===createdAt,"Invalid creation timestamp");
   const before=auditFinancialLedger({ledger,asOf});
   check(before.operatingBalance.status!=="review_required"&&before.budget.status!=="review_required","Existing ledger requires review");
-  ledger.movements.push({...structuredClone(movement),seq,createdAt,category:cats[0].name,quarter:period.quarter||"",splits:[],debtId:"",debt:"",financedDebtId:"",foundationOrdinary:true});
+  ledger.movements.push({...structuredClone(movement),seq,createdAt,category:cats[0].name,quarter:period.quarter||"",splits:validateSplits(ledger,movement),debtId:"",debt:"",financedDebtId:"",foundationOrdinary:true});
   ledger.movementSeq=seq;
   const after=auditFinancialLedger({ledger,asOf});
   check(after.operatingBalance.status!=="review_required"&&after.budget.status!=="review_required","New movement requires review");
@@ -188,7 +205,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   let next=null;
   if(!remove){
    check(obj(patch)&&Object.keys(patch).length>0&&Object.keys(patch).every(k=>["amount","description","categoryId"].includes(k)),"Only amount, description and category can be edited");
-   const input=Object.fromEntries(Object.entries({...old,...patch}).filter(([k])=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate"].includes(k)));
+   const input=Object.fromEntries(Object.entries({...old,...patch}).filter(([k])=>k!=="splits"&&["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","splits"].includes(k)));
    const meta=validateCash(ledger,input,asOf);next={...old,...structuredClone(patch),...meta};ledger.movements[index]=next;
   }else ledger.movements.splice(index,1);
   if(ledger.foundationCashAudit===undefined)ledger.foundationCashAudit=[];

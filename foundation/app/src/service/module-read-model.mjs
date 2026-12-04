@@ -9,18 +9,28 @@ const items=(d,k)=>Array.isArray(d[k])?d[k]:[];
 const obj=v=>v&&typeof v==="object"&&!Array.isArray(v);
 const result=(title,columns,rows,note)=>({title,columns,rows:rows.slice(0,LIMIT),total:rows.length,limit:LIMIT,note,readOnly:true});
 const pk=p=>p.key||p.quarter+"-"+p.n;
-export function moduleReadModel({ledger,configuration,engine,audit,asOf,module}={}){
+function queryOptions(q,asOf){
+ if(!q||typeof q!=="object"||Array.isArray(q)||!Object.keys(q).every(k=>["from","to","type","categoryId","search","page"].includes(k)))throw Error("Invalid movement filter");
+ const date=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
+ const from=q.from||"",to=q.to||asOf,type=q.type||"",categoryId=q.categoryId||"",search=q.search||"",page=q.page??0;
+ if((from&&!date(from))||!date(to)||to>asOf||from>to||!["","Ingreso","Gasto","Pago deuda","Movimiento patrimonial"].includes(type)||typeof categoryId!=="string"||categoryId.length>120||typeof search!=="string"||search.length>120||!Number.isSafeInteger(page)||page<0)throw Error("Invalid movement filter");
+ return {from,to,type,categoryId,search:search.trim(),page};
+}
+export function moduleReadModel({ledger,configuration,engine,audit,asOf,module,movementQuery={}}={}){
  if(!obj(ledger)||!configuration?.visibleModules?.includes(module)||!engine||!audit)throw Error("Module unavailable");
  const cat=new Map(items(ledger,"categories").map(c=>[c.id,str(c.name)]));
  const names=m=>cat.get(m.categoryId)||str(m.category);
  switch(module){
   case "movements":{
-   const rows=items(ledger,"movements").filter(m=>typeof m.date==="string"&&m.date<=asOf).slice().sort((a,b)=>b.date.localeCompare(a.date)||((num(b.seq)||0)-(num(a.seq)||0))).map(m=>{
+   const q=queryOptions(movementQuery,asOf),categoryNames=m=>Array.isArray(m.splits)&&m.splits.length?m.splits.map(s=>cat.get(s.categoryId)||str(s.categoryId)).join(" / "):names(m);
+   const matches=items(ledger,"movements").filter(m=>typeof m.date==="string"&&m.date>=q.from&&m.date<=q.to&&(!q.type||m.type===q.type)&&(!q.categoryId||(Array.isArray(m.splits)&&m.splits.length?m.splits.some(s=>s.categoryId===q.categoryId):m.categoryId===q.categoryId))&&(!q.search||[m.description,m.account,categoryNames(m),m.type].some(v=>typeof v==="string"&&v.toLocaleLowerCase("es").includes(q.search.toLocaleLowerCase("es"))))).slice().sort((a,b)=>b.date.localeCompare(a.date)||((num(b.seq)||0)-(num(a.seq)||0))||String(a.id).localeCompare(String(b.id)));
+   const page=Math.min(q.page,Math.max(0,Math.ceil(matches.length/LIMIT)-1));
+   const rows=matches.slice(page*LIMIT,(page+1)*LIMIT).map(m=>{
     const refund=!!(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso"),intent=m.type==="Ingreso"||refund?"receive":["Gasto","Pago deuda"].includes(m.type)?"pay":null;
     const checked=intent?recordedCRC(m,intent):{value:null};
-    return [str(m.date),str(m.type),names(m),str(m.description),money(m.amount,m.currency),money(checked.value,"CRC")];
+    return [str(m.date),str(m.type),categoryNames(m),str(m.description),money(m.amount,m.currency),money(checked.value,"CRC")];
    });
-   return result("Movimientos",["Fecha","Tipo","Categoría","Descripción","Importe registrado","Equivalente histórico CRC"],rows,"Solo movimientos hasta la fecha de consulta. Sin tasa histórica verificable, el equivalente queda por revisar. No se modifica el importe original.");
+   return {...result("Movimientos",["Fecha","Tipo","Categoría","Descripción","Importe registrado","Equivalente histórico CRC"],rows,"Solo movimientos hasta la fecha de consulta. Sin tasa histórica verificable, el equivalente queda por revisar. No se modifica el importe original."),total:matches.length,page,query:{...q,page},filterCategories:items(ledger,"categories").map(c=>({id:c.id,name:c.name}))};
   }
   case "plan":{
    const actual=new Map((audit.budget.actualCRC||[]).map(x=>[JSON.stringify([x.period,x.categoryId]),x.amountCRC]));

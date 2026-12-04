@@ -284,3 +284,27 @@ test("F5.2.5: dashboard and plan both withhold USD estimate when explicit curren
  await seed(x.a,JSON.stringify(l));const d=await x.a.view(asOf),p=await x.a.view(asOf,{},"plan");
  assert.equal(d.dashboard.budget[0].plan,null);assert.equal(p.budgetForm.rows[0].planCRC,null);assert.equal(p.budgetForm.rows[0].remainingCRC,null);
 });
+
+test("F5.2.6: split USD expense conserves cash and allocates exact historical CRC only once",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"transport",name:"Transport",type:"Gasto"});await seed(x.a,JSON.stringify(l));
+ const m={...movement("synthetic-split-expense",20),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf,splits:[{categoryId:"food",amount:12},{categoryId:"transport",amount:8}]};
+ await add(x.a,m);let v=await x.a.view(asOf,{},"movements");assert.equal(v.financial.operatingBalance.evidenceCRC,90000);
+ assert.deepEqual(Object.fromEntries(v.financial.budget.actualCRC.map(r=>[r.categoryId,r.amountCRC])),{food:6000,transport:4000});
+ assert.equal(v.moduleView.rows[0][2],"Food / Transport");assert.equal(v.cashForm.editable.length,0);
+ assert.equal((await x.a.view(asOf,{},"movements",{categoryId:"transport"})).moduleView.total,1);
+ await assert.rejects(add(x.a,{...m,id:"synthetic-split-wrong",splits:[{categoryId:"food",amount:12},{categoryId:"transport",amount:7}]}),/equal total/);
+ await assert.rejects(add(x.a,{...m,id:"synthetic-split-repeat",splits:[{categoryId:"food",amount:12},{categoryId:"food",amount:8}]}),/duplicate split/);
+ assert.equal((await x.a.view(asOf)).generation,v.generation);assert.equal((await x.a.synchronize()).status,"synced");
+ const other=await x.open({indexedDB:new IDBFactory()});await other.synchronize();assert.equal((await other.view(asOf)).financial.operatingBalance.evidenceCRC,90000);
+});
+test("F5.2.6: filter and pagination expose all matching historical rows without mutation",async t=>{
+ const x=await setup(t),l=fixture();l.movements=Array.from({length:205},(_,i)=>({...movement("synthetic-page-"+String(i).padStart(4,"0"),1),seq:i+1,description:i%2?"Bus":"Food",date:i<100?"2026-12-01":asOf}));l.movementSeq=205;
+ await seed(x.a,JSON.stringify(l));const a=await x.a.view(asOf,{},"movements"),b=await x.a.view(asOf,{},"movements",{page:2}),c=await x.a.view(asOf,{},"movements",{from:asOf,search:"bus"});
+ assert.equal(a.moduleView.total,205);assert.equal(a.moduleView.rows.length,100);assert.equal(b.moduleView.rows.length,5);assert.equal(c.moduleView.total,52);assert.equal(c.moduleView.page,0);assert.equal(c.generation,a.generation);
+ await assert.rejects(x.a.view(asOf,{},"movements",{from:"2026-12-04",to:asOf}),/Invalid movement filter/);
+ assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,99795);
+});
+test("F5.2.6: monthly budget remainder is independent of cash and withholds invalid FX",async t=>{
+ const x=await setup(t);await seed(x.a);await add(x.a,movement());const v=await x.a.view(asOf);
+ assert.equal(v.dashboard.budgetRemaining,19000);assert.equal(v.financial.operatingBalance.evidenceCRC,99000);
+});
