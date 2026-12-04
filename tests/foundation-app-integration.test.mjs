@@ -503,3 +503,57 @@ test("F5.3.4b: no common confirmed base does not offer a reconciliation",async t
  const x=await setup(t);await seed(x.a);
  const p=await x.a.previewSyncReconciliation({asOf});assert.equal(p.status,"manual_review");assert.equal(p.reason,"common_base_required");assert.equal(p.applyAllowed,false);assert.equal(count(x.d),0);
 });
+
+const applyPreview=(a,p,extra={})=>a.applySyncReconciliation({asOf:p.asOf,expectedGeneration:p.generation,remoteRevision:p.remoteRevision,remoteDigest:p.remoteDigest,proposedDigest:p.proposedDigest,confirmation:"apply-synthetic-reconciliation",...extra});
+async function independentDraft(t){
+ const x=await setup(t),indexedDB=new IDBFactory(),a=await x.open({indexedDB,encryptedCache:encryptedOptions("create")});
+ await seed(x.a);await x.a.synchronize();await a.synchronize();
+ await add(x.a,movement("synthetic-apply-remote",1000));await x.a.synchronize();
+ await add(a,{...movement("synthetic-apply-local",10),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf});
+ return {x,a,indexedDB,p:await a.previewSyncReconciliation({asOf})};
+}
+test("F5.3.4c: explicit application stages combined ledger, retains exact encrypted archive and syncs only afterward",async t=>{
+ const {x,a,indexedDB,p}=await independentDraft(t);assert.equal(p.applyAllowed,true);assert.equal(p.proposedCRC,94000);
+ const {openLocalLedger}=await import("../src/foundation/local/ledger-cache.mjs");
+ const opts={profile:"daniel",scope:"lab",indexedDB,encrypted:encryptedOptions("unlock")};
+ let cache=await openLocalLedger(opts);t.after(()=>cache.close());const before=await cache.load();cache.close();
+ const result=await applyPreview(a,p);assert.equal(result.status,"staged");assert.equal(result.archived,true);assert.equal(result.uploaded,false);assert.equal(count(x.d),2);
+ assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,94000);
+ a.lock();cache=await openLocalLedger(opts);
+ const s=await cache.load();assert.equal(s.revision,2);assert.equal(s.pending.parent,2);assert.equal(s.pending.inFlight,false);
+ assert.notEqual(s.pending.id,before.pending.id);assert.equal(s.pending.digest,p.proposedDigest);
+ assert.deepEqual(s.reconciliationArchive,{format:1,generation:before.generation,revision:before.revision,confirmed:before.confirmed,digest:before.digest,pending:before.pending});
+ const merged=JSON.parse(s.pending.raw);assert.deepEqual(merged.movements.map(m=>[m.id,m.seq]),[["synthetic-apply-remote",1],["synthetic-apply-local",2]]);assert.equal(merged.movements[1].fxSell,500);
+ cache.close();
+ const b=await x.open({indexedDB,encryptedCache:encryptedOptions("unlock")});
+ assert.equal((await b.synchronize()).status,"synced");assert.equal(count(x.d),3);
+ cache=await openLocalLedger(opts);const done=await cache.load();assert.equal(done.pending,null);assert.deepEqual(done.reconciliationArchive,s.reconciliationArchive);
+ cache.close();assert.equal((await b.view(asOf)).financial.operatingBalance.evidenceCRC,94000);
+});
+test("F5.3.4c: wrong confirmation, tampered digest, and stale local generation cannot apply",async t=>{
+ const {x,a,p}=await independentDraft(t);const before=await a.view(asOf);
+ await assert.rejects(applyPreview(a,p,{confirmation:"wrong"}),/Explicit/);
+ await assert.rejects(applyPreview(a,p,{proposedDigest:"0".repeat(64)}),/proposal changed/);
+ assert.deepEqual(await a.view(asOf),before);
+ await add(a,movement("synthetic-stale-local",500));const later=await a.view(asOf);
+ await assert.rejects(applyPreview(a,p),/local state changed/);assert.deepEqual(await a.view(asOf),later);assert.equal(count(x.d),2);
+});
+test("F5.3.4c: remote advancement invalidates review without touching local draft",async t=>{
+ const {x,a,p}=await independentDraft(t);const before=await a.view(asOf);
+ await add(x.a,movement("synthetic-remote-advance",1000));await x.a.synchronize();
+ await assert.rejects(applyPreview(a,p),/Remote ledger changed/);
+ assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),3);
+});
+test("F5.3.4c: claimed pending receipt and plain storage cannot be superseded",async t=>{
+ const {x,a,p}=await independentDraft(t);assert.equal((await a.synchronize()).status,"conflict");
+ const claimed=await a.previewSyncReconciliation({asOf});assert.equal(claimed.receiptUnresolved,true);assert.equal(claimed.applyAllowed,false);
+ const before=await a.view(asOf);await assert.rejects(applyPreview(a,claimed),/receipt unresolved/);assert.deepEqual(await a.view(asOf),before);
+ await assert.rejects(applyPreview(x.a,p),/Explicit encrypted/);assert.equal(count(x.d),2);
+});
+test("F5.3.4c: occupied archive blocks another reconciliation without removing either draft",async t=>{
+ const {x,a,p}=await independentDraft(t);await applyPreview(a,p);await a.synchronize();await x.a.synchronize();
+ await add(x.a,movement("synthetic-archive-remote",1000));await x.a.synchronize();
+ await add(a,movement("synthetic-archive-local",1000));const before=await a.view(asOf),review=await a.previewSyncReconciliation({asOf});
+ assert.equal(review.status,"preview_ready");assert.equal(review.applyAllowed,false);
+ await assert.rejects(applyPreview(a,review),/archive occupied/);assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),4);
+});
