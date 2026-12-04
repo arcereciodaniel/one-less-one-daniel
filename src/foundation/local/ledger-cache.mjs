@@ -1,5 +1,6 @@
 // F2.4: isolated IndexedDB cache and durable pending snapshot.
  // No direct network, credentials, migration or production integration.
+import {openEncryptedLabStore} from "./encrypted-ledger-store.mjs";
 const LIMIT=2*1024*1024, enc=new TextEncoder();
 const ensure=(ok,msg)=>{if(!ok)throw Error(msg)};
 const validRevision=n=>Number.isSafeInteger(n)&&n>=0;
@@ -14,21 +15,28 @@ function validRaw(raw){
 async function digest(raw){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(raw))),x=>x.toString(16).padStart(2,"0")).join("")}
 const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error("IndexedDB request failed"))});
 function done(tx){return new Promise((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||Error("IndexedDB transaction aborted"));tx.onerror=()=>{ /* onabort supplies terminal failure */ };})}
-export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexedDB}={}){
+export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexedDB,encrypted}={}){
  ensure(["daniel","glory"].includes(profile)&&["production","lab"].includes(scope),"Invalid local identity");
  ensure(indexedDB&&typeof indexedDB.open==="function","IndexedDB unavailable");
+ const initial=()=>({profile,scope,format:1,revision:0,generation:0,confirmed:null,digest:null,pending:null});
+ let encryptedStore,db;
+ if(encrypted!==undefined){
+  ensure(scope==="lab"&&obj(encrypted)&&encrypted.confirmation==="synthetic-lab-only"&&["create","unlock"].includes(encrypted.mode),"Explicit encrypted Lab rehearsal required");
+  encryptedStore=await openEncryptedLabStore({profile,scope,indexedDB,password:encrypted.password,mode:encrypted.mode,...(encrypted.mode==="create"?{initialState:initial()}:{})});
+ }else{
  const name="olo-foundation-cache-v1-"+profile+"-"+scope;
  const opening=indexedDB.open(name,1);
  let rejected=false;
  opening.onupgradeneeded=()=>{const db=opening.result;db.createObjectStore("state")};
- const db=await new Promise((resolve,reject)=>{
+ db=await new Promise((resolve,reject)=>{
   opening.onblocked=()=>{rejected=true;reject(Error("IndexedDB blocked by another tab"))};
   opening.onerror=()=>reject(opening.error||Error("IndexedDB unavailable"));
   opening.onsuccess=()=>{if(rejected)opening.result.close();else resolve(opening.result)};
  });
+ }
  let closed=false;
- function close(){closed=true;db.close()}
- db.onversionchange=close;
+ function close(){closed=true;if(encryptedStore)encryptedStore.close();else db.close()}
+ if(db)db.onversionchange=close;
  function validateState(s){
   ensure(obj(s)&&s.profile===profile&&s.scope===scope&&s.format===1&&validRevision(s.revision)&&validRevision(s.generation),"Local cache identity or structure mismatch");
   ensure(s.revision===0?s.confirmed===null&&s.digest===null:typeof s.confirmed==="string"&&/^[a-f0-9]{64}$/.test(s.digest),"Invalid confirmed snapshot");
@@ -36,11 +44,22 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
   ensure(s.queued==null||obj(s.queued)&&s.pending?.inFlight===true&&validId(s.queued.id)&&s.queued.id!==s.pending.id&&typeof s.queued.raw==="string"&&/^[a-f0-9]{64}$/.test(s.queued.digest),"Invalid queued draft");
   return s;
  }
- const initial=()=>({profile,scope,format:1,revision:0,generation:0,confirmed:null,digest:null,pending:null});
  // All state changes read and write within one IndexedDB transaction.
  // No asynchronous crypto/network operation inside a transaction.
  async function transact(mode,fn){
   ensure(!closed,"Local cache closed");
+  if(encryptedStore){
+   const s=await verifyState(validateState(await encryptedStore.load()));
+   ensure(!closed,"Local cache closed");
+   const change=fn(s);
+   if(mode==="readwrite"&&change!==undefined){
+    await verifyState(validateState(change));
+    ensure(!closed,"Local cache closed");
+    await encryptedStore.compareAndSwap({expectedGeneration:s.generation,state:change});
+   }
+   ensure(!closed,"Local cache closed");
+   return change===undefined?s:change;
+  }
   const tx=db.transaction("state",mode),end=done(tx);end.catch(()=>{});
   const store=tx.objectStore("state");
   try{
@@ -52,13 +71,13 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
    return change===undefined?s:change;
   }catch(e){try{tx.abort()}catch{}await end.catch(()=>{});throw e}
  }
- async function load(){
-  const s=await transact("readonly",x=>x);
+ async function verifyState(s){
   if(s.confirmed!==null){validRaw(s.confirmed);ensure(await digest(s.confirmed)===s.digest,"Confirmed cache integrity failure")}
   if(s.pending){validRaw(s.pending.raw);ensure(await digest(s.pending.raw)===s.pending.digest,"Pending cache integrity failure")}
   if(s.queued){validRaw(s.queued.raw);ensure(await digest(s.queued.raw)===s.queued.digest,"Queued cache integrity failure")}
   return s;
  }
+ async function load(){return verifyState(await transact("readonly",x=>x))}
  const next=s=>{ensure(s.generation<Number.MAX_SAFE_INTEGER,"Generation exhausted");return s.generation+1};
  function expected(s,g){ensure(validRevision(g)&&s.generation===g,"Local state changed; reload before editing")}
  // Seed/refresh only when no pending local edits. Never overwrite a conflict.
