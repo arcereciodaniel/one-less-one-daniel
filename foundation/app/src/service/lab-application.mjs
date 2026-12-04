@@ -213,11 +213,17 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  const doc=deviceLifecycle?.document??globalThis.document,win=deviceLifecycle?.window??globalThis.window;
  const IDLE=300;
  let closed=false,cache,binding,expires,lastTime,lastActivity,timer;
- const cleanup=[];
+ const cleanup=[],lockObservers=new Set();
+ function onLock(listener){
+  check(typeof listener==="function","Lock observer required");
+  if(closed){listener();return ()=>{}}
+  lockObservers.add(listener);return ()=>lockObservers.delete(listener);
+ }
  function lock(){
   if(closed)return;closed=true;binding=undefined;cache?.close();
   if(timer!==undefined)clearTimeout(timer);
   for(const dispose of cleanup.splice(0))dispose();
+  const observers=[...lockObservers];lockObservers.clear();for(const listener of observers)try{listener()}catch{}
  }
  function timeAllowed(now){return Number.isSafeInteger(now)&&now>=0&&(lastTime===undefined||now>=lastTime)&&(lastActivity===undefined||now-lastActivity<IDLE)}
  function enforceDevice(){
@@ -521,5 +527,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,rehearseDeviceRecovery,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,rehearseDeviceRecovery,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,onLock,lock});
 }
