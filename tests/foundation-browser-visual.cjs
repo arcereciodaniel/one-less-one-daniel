@@ -393,3 +393,78 @@ test("Foundation integrated entry: actual browser unlock screen, encrypted pull,
   }
  }
 });
+
+test("Foundation browser end-to-end: verified host, signed synthetic sessions, two devices and profile isolation",async t=>{
+ const {DatabaseSync}=require("node:sqlite"),{webcrypto}=require("node:crypto");
+ const {buildSyntheticLabAssets}=require("../foundation/app/scripts/build-synthetic-lab.cjs");
+ const {createSyntheticLabHost}=await import("../src/foundation/runtime/synthetic-lab-host.mjs");
+ const productionOrigin="https://prod.invalid",now=Math.floor(Date.parse(date+"T18:00:00Z")/1000);
+ const sql=p=>fs.readFileSync(path.join(root,"src/foundation",p),"utf8");
+ function db(profile){
+  const d=new DatabaseSync(":memory:",{enableForeignKeyConstraints:true});t.after(()=>d.close());
+  if(profile==="auth"){d.exec(sql("auth/migrations/0001_auth.sql")+sql("auth/migrations/0002_lab_identity.sql"));d.exec("INSERT INTO olo_auth_identity VALUES(1,'lab',1)")}
+  else{d.exec(sql("d1/migrations/0001_ledger.sql"));d.prepare("INSERT INTO olo_database_identity VALUES(1,?,'lab',1)").run(profile)}
+  const convert=a=>a.map(v=>v instanceof ArrayBuffer?new Uint8Array(v):v);
+  const wrap=(q,a=[])=>({bind(...b){return wrap(q,b)},async first(){return d.prepare(q).get(...convert(a))??null},async all(){return {success:true,results:d.prepare(q).all(...convert(a))}},exec(){d.prepare(q).run(...convert(a));return {success:true}},async run(){return this.exec()}});
+  return {d,binding:{prepare:wrap,async batch(items){d.exec("BEGIN");try{const result=items.map(i=>i.exec());d.exec("COMMIT");return result}catch(e){d.exec("ROLLBACK");throw e}}}};
+ }
+ const a=db("auth"),d=db("daniel"),g=db("glory");
+ const {privateKey,publicKey}=await webcrypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]);
+ const jwk={...await webcrypto.subtle.exportKey("jwk",publicKey),kid:"synthetic",alg:"RS256",use:"sig"};
+ const clientId="synthetic.apps.googleusercontent.com",subjects={daniel:"browser-daniel",glory:"browser-glory"};
+ let subject,nonce;
+ const b64=v=>Buffer.from(JSON.stringify(v)).toString("base64url");
+ const fetcher=async url=>{
+  if(url==="https://www.googleapis.com/oauth2/v3/certs")return Response.json({keys:[jwk]});
+  if(url==="https://oauth2.googleapis.com/token"){
+   const input=b64({alg:"RS256",kid:"synthetic"})+"."+b64({iss:"https://accounts.google.com",aud:clientId,sub:subject,nonce,iat:now,exp:now+3600});
+   const sig=await webcrypto.subtle.sign("RSASSA-PKCS1-v1_5",privateKey,Buffer.from(input));return Response.json({id_token:input+"."+Buffer.from(sig).toString("base64url")});
+  }throw Error("Unexpected network destination");
+ };
+ const assets=buildSyntheticLabAssets({origin,productionOrigin}),host=await createSyntheticLabHost({assets,expectedDigest:assets.digest,confirmation:"compose-synthetic-lab-only",origin,productionOrigin,env:{OLO_RUNTIME_MODE:"lab-only",OLO_ENABLE_LAB_WRITES:"explicitly-enabled",OLO_AUTH_LAB:a.binding,OLO_DANIEL_LAB:d.binding,OLO_GLORY_LAB:g.binding},clientId,clientSecret:"synthetic-secret",subjects,clock:()=>now,fetcher});
+ const call=(route,method="GET",cookie="",extra={},body)=>host.fetch(new Request(origin+route,{method,headers:{origin,cookie,...extra},body}));
+ async function login(profile){
+  subject=subjects[profile];const start=await call("/auth/google/start","POST");assert.equal(start.status,303);
+  const u=new URL(start.headers.get("location"));nonce=u.searchParams.get("nonce");
+  const loginCookie=start.headers.getSetCookie()[0].split(";")[0];
+  const cb=await call("/auth/google/callback?code=synthetic&state="+u.searchParams.get("state"),"GET",loginCookie);assert.equal(cb.status,303);
+  const cookie=cb.headers.getSetCookie().find(c=>c.startsWith("__Host-olo_session=")).split(";")[0];
+  const r=await call("/auth/session","GET",cookie,{"X-OLO-Session-Policy":"strict-encrypted-lab"});assert.equal(r.status,200);
+  const actor=await r.json();assert.equal(actor.profile,profile);return {cookie,binding:actor.sessionBinding};
+ }
+ const initial=fixture(),other=structuredClone(initial);other.periods[0].opening=200000;
+ async function seed(profile,ledger,session){
+  const r=await call("/api/v1/lab/ledger","PUT",session.cookie,{"Content-Type":"application/json","X-OLO-Expected-Profile":profile,"X-OLO-Session-Binding":session.binding,"X-OLO-Parent-Revision":"0","X-OLO-Operation-Id":"synthetic-browser-seed-"+profile},JSON.stringify(ledger));assert.equal(r.status,201);
+ }
+ const session=await login("daniel"),glory=await login("glory");await seed("daniel",initial,session);await seed("glory",other,glory);
+ const count=db=>db.d.prepare("SELECT count(*) n FROM olo_ledger_revision").get().n;
+ const pass="synthetic end to end password";
+ async function open(session,profile,width){
+  const context=await browser.newContext({viewport:{width,height:900},locale:"es-CR",timezoneId:"America/Costa_Rica",serviceWorkers:"block"});t.after(()=>context.close());
+  const cookie=session.cookie.split("=");await context.addCookies([{name:cookie[0],value:cookie[1],url:origin,httpOnly:true,secure:true,sameSite:"Lax"}]);
+  await context.route("**/*",async route=>{
+   const req=route.request();if(new URL(req.url()).origin!==origin)return route.abort();
+   const headers=await req.allHeaders(),body=req.postDataBuffer();
+   const response=await host.fetch(new Request(req.url(),{method:req.method(),headers,...(body?{body}:{})}));
+   return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+  });
+  const page=await context.newPage();await page.clock.setFixedTime(new Date(now*1000));
+  await page.goto(origin+"/");await page.getByRole("button",{name:"Abrir Lab"}).waitFor();
+  assert.equal(await page.locator("#lab-profile").innerText(),profile==="daniel"?"Perfil Daniel":"Perfil Glory");
+  await page.locator("#lab-password").fill(pass);await page.locator('input[name="mode"][value="create"]').check();await page.locator("#lab-create-confirm").check();await page.getByRole("button",{name:"Abrir Lab"}).click();await page.locator("#olo-profile-lab").waitFor({state:"visible"});
+  return {context,page};
+ }
+ async function sync(page){
+  await page.locator("#oneSettingsBtn").click();await page.getByRole("button",{name:"Sincronizar",exact:true}).click();await page.getByText("Sincronización confirmada.",{exact:true}).waitFor();await page.locator("#oneSettingsDialog [data-close]").click();
+ }
+ const one=await open(session,"daniel",1440);await sync(one.page);assert.match(await one.page.locator("#profileContent").innerText(),/395/);
+ await one.page.locator('#nav [data-view="movements"]').click();await one.page.locator("#cash-amount").fill("1000");await one.page.locator("#cash-description").fill("Synthetic cross-device expense");await one.page.getByRole("button",{name:"Guardar movimiento"}).click();
+ await one.page.getByText("Synthetic cross-device expense",{exact:true}).first().waitFor();
+ await sync(one.page);assert.equal(count(d),2);assert.equal(count(g),1);await one.context.close();
+ const two=await open(session,"daniel",390);await sync(two.page);assert.match(await two.page.locator("#profileContent").innerText(),/394/);
+ await two.page.locator('#nav [data-view="movements"]').click();await two.page.getByText("Synthetic cross-device expense",{exact:true}).first().waitFor();await two.context.close();
+ const three=await open(glory,"glory",390);await sync(three.page);assert.match(await three.page.locator("#profileContent").innerText(),/495/);
+ await three.page.locator('#nav [data-view="movements"]').click();await three.page.locator("#cash-amount").waitFor();assert.equal(await three.page.getByText("Synthetic cross-device expense",{exact:true}).count(),0);
+ const cross=await call("/api/v1/lab/ledger","GET",glory.cookie,{"X-OLO-Expected-Profile":"daniel","X-OLO-Session-Binding":glory.binding});assert.equal(cross.status,403);
+ assert.equal(count(d),2);assert.equal(count(g),1);
+});
