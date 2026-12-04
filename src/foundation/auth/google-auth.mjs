@@ -46,13 +46,13 @@ export function createGoogleAuth({origin,clientId,clientSecret,subjects,store,fe
  let u;try{u=new URL(origin)}catch{throw Error("Invalid auth configuration")}
  if(u.protocol!=="https:"||u.origin!==origin||typeof clientId!=="string"||!clientId.endsWith(".apps.googleusercontent.com")||typeof clientSecret!=="string"||!clientSecret||!subjects||!["daniel","glory"].every(p=>typeof subjects[p]==="string"&&subjects[p].length>0&&subjects[p].length<=255)||subjects.daniel===subjects.glory||!["challenge","consume","createSession","session","revoke"].every(k=>typeof store?.[k]==="function"))throw Error("Invalid auth configuration");
  const allowed=new Map([[subjects.daniel,"daniel"],[subjects.glory,"glory"]]),callback=origin+"/auth/google/callback";
- async function authenticate(request){
+ async function authenticate(request,{strict=false}={}){
   try{
    if(new URL(request.url).origin!==origin)return null;
    const id=cookie(request,SESSION);if(!tokenPattern.test(id||""))return null;
    const s=await store.session(await hex(id),clock());
    if(!s||allowed.get(s.subject)!==s.profile||s.expires<=clock())return null;
-   return {profile:s.profile,scopes:["production","lab"],sessionBinding:await hex("olo-session-binding:"+id),expiresAt:s.expires};
+   return {profile:s.profile,scopes:["production","lab"],...(strict?{sessionBinding:await hex("olo-session-binding:"+id),expiresAt:s.expires}:{})};
   }catch{return null}
  }
  async function handle(request){
@@ -84,7 +84,7 @@ export function createGoogleAuth({origin,clientId,clientSecret,subjects,store,fe
     return response(200,{signedOut:true},[setCookie(SESSION,"",0),setCookie(STATE,"",0)]);
    }
    if(url.pathname==="/auth/session"&&request.method==="GET"&&!url.search){
-    const actor=await authenticate(request);return actor?response(200,request.headers.get("x-olo-session-policy")==="strict-encrypted-lab"?{profile:actor.profile,sessionBinding:actor.sessionBinding,expiresAt:actor.expiresAt}:{profile:actor.profile}):response(401,{error:"authentication_required"});
+    const strict=request.headers.get("x-olo-session-policy")==="strict-encrypted-lab",actor=await authenticate(request,{strict});return actor?response(200,strict?{profile:actor.profile,sessionBinding:actor.sessionBinding,expiresAt:actor.expiresAt}:{profile:actor.profile}):response(401,{error:"authentication_required"});
    }
    return response(404,{error:"not_found"});
   }catch{return response(403,{error:"authentication_failed"},url.pathname==="/auth/google/callback"?[setCookie(STATE,"",0)]:[])}
