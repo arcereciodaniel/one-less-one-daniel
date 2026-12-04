@@ -23,12 +23,13 @@ function parse(raw){
 const editableKeys=new Set(["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","seq","createdAt","category","quarter","splits","debtId","debt","financedDebtId","foundationOrdinary"]);
 function refers(value,id){if(value===id)return true;if(!value||typeof value!=="object")return false;return Object.values(value).some(v=>refers(v,id))}
 function editable(ledger,m){
- if(!m||m.foundationOrdinary!==true||!["Ingreso","Gasto"].includes(m.type)||!Object.keys(m).every(k=>editableKeys.has(k))||m.debtId||m.debt||m.financedDebtId||!Array.isArray(m.splits)||m.splits.length)return false;
+ if(!m||m.foundationOrdinary!==true||!["Ingreso","Gasto"].includes(m.type)||!Object.keys(m).every(k=>editableKeys.has(k))||m.debtId||m.debt||m.financedDebtId||!Array.isArray(m.splits))return false;
+ if(m.splits.length){try{validateSplits(ledger,m)}catch{return false}}
  if((ledger.reconciliations||[]).some(r=>!dateOK(r.date)||r.date>=m.date))return false;
  return !Object.entries(ledger).some(([k,v])=>k==="foundationCashAudit"?false:k==="movements"?v.some(x=>x!==m&&refers(x,m.id)):refers(v,m.id));
 }
 function cashInput(ledger,asOf){
- return {categories:ledger.categories.filter(c=>["Ingreso","Gasto"].includes(c.type)&&c.active!==false).map(c=>({id:c.id,name:c.name,type:c.type})),periods:ledger.periods.filter(p=>dateOK(p.date)).map(p=>({key:p.key||p.quarter+"-"+p.n,date:p.date,budgetMonth:p.budgetMonth})),editable:ledger.movements.filter(m=>m.date<=asOf&&editable(ledger,m)).map(m=>({id:m.id,date:m.date,type:m.type,amount:m.amount,currency:m.currency,categoryId:m.categoryId,period:m.period,description:m.description||"",fxBuy:m.fxBuy,fxSell:m.fxSell,fxDate:m.fxDate}))};
+ return {categories:ledger.categories.filter(c=>["Ingreso","Gasto"].includes(c.type)&&c.active!==false).map(c=>({id:c.id,name:c.name,type:c.type})),periods:ledger.periods.filter(p=>dateOK(p.date)).map(p=>({key:p.key||p.quarter+"-"+p.n,date:p.date,budgetMonth:p.budgetMonth})),editable:ledger.movements.filter(m=>m.date<=asOf&&editable(ledger,m)).map(m=>({id:m.id,date:m.date,type:m.type,amount:m.amount,currency:m.currency,categoryId:m.categoryId,period:m.period,description:m.description||"",account:m.account||"",paymentMethod:m.paymentMethod||"",splits:structuredClone(m.splits),fxBuy:m.fxBuy,fxSell:m.fxSell,fxDate:m.fxDate}))};
 }
 function validateSplits(ledger,m){
  if(m.splits===undefined)return [];
@@ -412,9 +413,12 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const at=clock();check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
   let next=null;
   if(!remove){
-   check(obj(patch)&&Object.keys(patch).length>0&&Object.keys(patch).every(k=>["amount","description","categoryId"].includes(k)),"Only amount, description and category can be edited");
-   const input=Object.fromEntries(Object.entries({...old,...patch}).filter(([k])=>k!=="splits"&&["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","splits"].includes(k)));
-   const meta=validateCash(ledger,input,asOf);next={...old,...structuredClone(patch),...meta};ledger.movements[index]=next;
+   check(obj(patch)&&Object.keys(patch).length>0&&Object.keys(patch).every(k=>["amount","description","categoryId","account","paymentMethod","splits"].includes(k)),"Only amount, description, category, account, payment method and splits can be edited");
+   const candidate={...old,...structuredClone(patch)};
+   check(Array.isArray(candidate.splits),"Invalid split list");
+   const input=Object.fromEntries(Object.entries(candidate).filter(([k])=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","splits"].includes(k)));
+   if(!candidate.splits.length)delete input.splits;
+   const meta=validateCash(ledger,input,asOf);next={...candidate,...meta,splits:validateSplits(ledger,input)};ledger.movements[index]=next;
   }else ledger.movements.splice(index,1);
   if(ledger.foundationCashAudit===undefined)ledger.foundationCashAudit=[];
   check(Array.isArray(ledger.foundationCashAudit),"Invalid movement audit");
