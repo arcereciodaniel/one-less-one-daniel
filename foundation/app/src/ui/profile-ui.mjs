@@ -248,7 +248,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   const m=snapshot.specializedForm;if(!m)return;
   const section=el("section",undefined,"card"),form=el("form"),grid=el("div",undefined,"form-grid"),choice=el("select");choice.id="special-kind";
   const title=el("h2",active==="debts"?"Nueva operación de deuda":"Nueva operación de cobro"),lab=el("label","Operación");lab.htmlFor=choice.id;
-  const opts=active==="debts"?[["createDebt","Registrar deuda"],["debtPayment","Registrar pago"],["financedPurchase","Compra financiada"]]:[["createCharge","Registrar cobro"],["createGroup","Crear cobro grupal"],["collect","Registrar abono"]];
+  const opts=active==="debts"?[["createDebt","Registrar deuda"],["updateDebtTerms","Editar condiciones"],["debtPayment","Registrar pago"],["financedPurchase","Compra financiada"]]:[["createCharge","Registrar cobro"],["createGroup","Crear cobro grupal"],["collect","Registrar abono"]];
   function opt(s,v,t){const o=el("option",t);o.value=v;s.append(o)}
   for(const [v,t] of opts)opt(choice,v,t);form.append(lab,choice,grid);section.append(title,form);
   const fields={};let id=crypto.randomUUID(),groupRows=null;
@@ -256,8 +256,15 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    if(options)for(const [v,t] of options)opt(n,v,t);else{n.type=type;n.required=true;if(type==="number"){n.step=".01";n.min="0"}else if(type==="text")n.maxLength=120}
    wrap.append(l,n);grid.append(wrap);fields[k]=n;return n}
   const notice=el("p","","muted"),save=el("button","Guardar operación","btn");save.type="submit";notice.setAttribute("role","status");
+  function terms(type,existing={}){
+   for(const [k,label] of [["minimum","Pago mínimo"],["annualRate","Tasa anual (%)"],["dueDay","Día de vencimiento"],["limit","Límite de crédito"],["installment","Cuota mensual"]]){
+    const n=field(k,label,"number");n.required=false;n.value=existing[k]??"";if(k==="dueDay"){n.min="1";n.max="31";n.step="1"}if(k==="annualRate")n.max="100";
+    n.disabled=k==="limit"&&type!=="Tarjeta"||k==="installment"&&type!=="Préstamo";n.parentElement.hidden=n.disabled;
+   }
+  }
   function build(){grid.replaceChildren();groupRows=null;for(const k of Object.keys(fields))delete fields[k];const kind=choice.value;
-   if(kind==="createDebt"){field("name","Nombre","text");field("type","Tipo","",[["Tarjeta","Tarjeta"],["Préstamo","Préstamo"]]);field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]])}
+   if(kind==="createDebt"){field("name","Nombre","text");const type=field("type","Tipo","",[["Tarjeta","Tarjeta"],["Préstamo","Préstamo"]]);field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]]);terms(type.value);type.onchange=()=>{for(const k of ["limit","installment"]){const n=fields[k];n.disabled=k==="limit"?type.value!=="Tarjeta":type.value!=="Préstamo";n.parentElement.hidden=n.disabled}}}
+   else if(kind==="updateDebtTerms"){const list=m.debts.filter(d=>d.active&&d.remaining!==null),d=field("debtId","Deuda","",list.map(d=>[d.id,d.name+" · "+d.currency]));const selected=()=>list.find(x=>x.id===d.value);terms(selected()?.type,selected()?.terms);d.onchange=()=>{const r=selected();for(const k of ["minimum","annualRate","dueDay","limit","installment"]){const n=fields[k];n.value=r?.terms?.[k]??"";n.disabled=k==="limit"&&r?.type!=="Tarjeta"||k==="installment"&&r?.type!=="Préstamo";n.parentElement.hidden=n.disabled}save.disabled=!r};save.disabled=!selected()}
    else if(kind==="createCharge"){field("person","Persona","text");field("description","Concepto","text");field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]])}
    else if(kind==="createGroup"){
     field("name","Nombre del grupo","text");field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]]);field("selfAmount","Parte propia","number").value="0";
@@ -272,24 +279,24 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
     charge.onchange=cash.onchange=toggle;toggle();
    }else{const pay=kind==="debtPayment";const d=field("debtId","Deuda","",m.debts.filter(d=>d.active&&d.remaining!==null&&(pay||d.type==="Tarjeta")).map(d=>[d.id,d.name+" · "+d.currency+" "+d.remaining]));
     const cat=field("categoryId","Categoría","",m.categories.filter(c=>c.type===(pay?"Pago deuda":"Gasto")).map(c=>[c.id,c.name]));
-    if(pay)field("principal","Capital aplicado","number");else field("description","Descripción","text");
+    if(pay){field("principal","Capital aplicado","number");field("interest","Intereses (opcional)","number").required=false;field("fees","Otros cargos (opcional)","number").required=false;}else field("description","Descripción","text");
     const fx=["fxBuy","fxSell"].map(k=>field(k,k==="fxBuy"?"Compra histórica":"Venta histórica","number"));fx.push(field("fxDate","Fecha de tasa","date"));
     const toggle=()=>{const usd=m.debts.find(x=>x.id===d.value)?.currency==="USD";for(const n of fx){n.parentElement.hidden=!usd;n.disabled=!usd}save.disabled=!d.value||!cat.value||!m.period};d.onchange=toggle;toggle();
    }
-   field("amount",kind==="createDebt"?"Saldo inicial registrado":"Monto","number");
+   if(kind!=="updateDebtTerms")field("amount",kind==="createDebt"?"Saldo inicial registrado":"Monto","number");
    if(["createDebt","createCharge","createGroup"].includes(kind))save.disabled=false;
   }
   choice.onchange=build;build();form.append(save,notice);
   const generation=snapshot.generation;
   form.onsubmit=async e=>{e.preventDefault();if(closed||busy)return;busy=true;save.disabled=true;
-   try{const command={kind:choice.value,id};for(const [k,n] of Object.entries(fields))if(!n.disabled)command[k]=n.type==="number"?Number(n.value):n.value;
+   try{const command={kind:choice.value,id};for(const [k,n] of Object.entries(fields))if(!n.disabled&&(n.required||n.value!==""))command[k]=n.type==="number"?Number(n.value):n.value;
     if(command.kind==="createGroup")command.participants=[...groupRows.children].map(r=>({person:r.querySelector("input").value,amount:Number(r.querySelectorAll("input")[1].value)}));
-    if(!["createDebt","createCharge","createGroup"].includes(command.kind))command.period=m.period;
+    if(!["createDebt","updateDebtTerms","createCharge","createGroup"].includes(command.kind))command.period=m.period;
     await app.specializedCommand({command,expectedGeneration:generation,asOf});await refresh()
    }catch(e){if(/authorization|locked/i.test(e.message))lock();else notice.textContent="No se guardó: "+e.message}finally{busy=false;save.disabled=false}
   };
   const fmt=(n,c)=>n===null?"Por revisar":new Intl.NumberFormat("es-CR",{style:"currency",currency:c}).format(n);
-  for(const d of m.debts)section.append(el("p",d.name+" · Saldo calculado: "+fmt(d.remaining,d.currency),"muted"));
+  for(const d of m.debts){const card=el("details",undefined,"card");card.append(el("summary",d.name+" · Saldo calculado: "+fmt(d.remaining,d.currency)));const labels={minimum:"Pago mínimo",installment:"Cuota mensual",limit:"Límite",annualRate:"Tasa anual",dueDay:"Día de vencimiento"};for(const [k,v] of Object.entries(d.terms||{}))if(labels[k])card.append(el("p",labels[k]+": "+(k==="annualRate"?v+"%":k==="dueDay"?v:fmt(v,d.currency)),"muted"));if(d.payments){for(const [k,label] of [["paid","Pagos registrados"],["principal","Capital aplicado"],["interest","Intereses identificados"],["fees","Otros cargos identificados"],["unclassified","Importe sin clasificación"]])card.append(el("p",label+": "+fmt(d.payments[k],d.currency),"muted"))}section.append(card)}
   for(const g of m.groups||[])section.append(el("p",g.name+" · "+g.members+" participantes · Pendiente: "+fmt(g.remaining,g.currency),"muted"));
   for(const c of m.charges)section.append(el("p",c.person+" · "+c.description+" · Pendiente: "+fmt(c.remaining,c.currency),"muted"));
   section.append(el("p","Solo registros nuevos de Foundation. Operaciones con fecha de hoy; deudas en una sola moneda. El saldo calculado no sustituye el estado de cuenta.","muted"));body.append(section);
