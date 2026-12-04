@@ -262,16 +262,15 @@ test("F5.3.3 Chromium: encrypted financial cache persists across document reload
 test("Foundation closure Chromium: strict session lock clears already-rendered money and dialogs before the next command",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
- await context.route("**/*",async route=>{const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))})});
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"ui/lab-bootstrap.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ await context.route("**/*",async route=>{const u=new URL(route.request().url());if(u.origin===origin&&u.pathname==="/auth/session"){assert.equal(route.request().headers()["x-olo-session-policy"],"strict-encrypted-lab");return route.fulfill({contentType:"application/json",body:JSON.stringify({profile:"daniel",sessionBinding:"a".repeat(64),expiresAt:10000})})}if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))})});
  const page=await context.newPage();await page.goto(origin+shell);
  for(const f of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+f});
  await page.evaluate(async({origin,date,ledger})=>{
-  const {createLabApplication}=await import("/foundation/app/src/service/lab-application.mjs"),{mountProfileUI}=await import("/foundation/app/src/ui/profile-ui.mjs");
-  const authorize=async()=>({profile:"daniel",scopes:["lab"],sessionBinding:"a".repeat(64),expiresAt:10000});
-  window.opts={origin,productionOrigin:"https://prod.invalid",scope:"lab",profile:"daniel",authorize,backup:globalThis.OLOBackupStore,sessionPolicy:"strict-encrypted-lab",sessionClock:()=>1000,encryptedCache:{confirmation:"synthetic-lab-only",mode:"create",password:"synthetic strict UI passphrase"}};
-  window.app=await createLabApplication(window.opts);await window.app.seed({raw:JSON.stringify(ledger),expectedGeneration:0,confirmation:"synthetic-lab-only"});
-  window.ui=await mountProfileUI({document,app:window.app,profile:"daniel",authorize,asOf:date});
+  const {startAuthenticatedLab}=await import("/foundation/app/src/ui/lab-bootstrap.mjs");
+  window.opts={document,origin,productionOrigin:"https://prod.invalid",profile:"daniel",asOf:date,backup:globalThis.OLOBackupStore,sessionClock:()=>1000,password:"synthetic strict UI passphrase",confirmation:"start-synthetic-lab-only"};
+  const mounted=await startAuthenticatedLab({...window.opts,mode:"create"});window.app=mounted.app;window.ui=mounted.ui;
+  await window.app.seed({raw:JSON.stringify(ledger),expectedGeneration:0,confirmation:"synthetic-lab-only"});await window.ui.refresh();
  },{origin,date,ledger:fixture()});
  assert.match(await page.locator("#profileContent").innerText(),/395/);
  await page.locator("#oneSettingsBtn").click();await page.locator("#oneSettingsDialog").waitFor({state:"visible"});
@@ -279,6 +278,7 @@ test("Foundation closure Chromium: strict session lock clears already-rendered m
  assert.equal(await page.locator("#profileContent").innerText(),"");assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);
  assert.equal(await page.locator("#oneSettingsDialog").isVisible(),false);assert.equal(await page.locator("#profileIdentity").innerText(),"");
  assert.equal(await page.locator("#oneSettingsBtn").isDisabled(),true);
- const recovered=await page.evaluate(async date=>{const {createLabApplication}=await import("/foundation/app/src/service/lab-application.mjs");const app=await createLabApplication({...window.opts,encryptedCache:{...window.opts.encryptedCache,mode:"unlock"}});try{return (await app.view(date)).financial.operatingBalance.evidenceCRC}finally{app.lock()}},date);
+ await page.reload();for(const f of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+f});
+ const recovered=await page.evaluate(async({origin,date})=>{const {startAuthenticatedLab}=await import("/foundation/app/src/ui/lab-bootstrap.mjs");const mounted=await startAuthenticatedLab({document,origin,productionOrigin:"https://prod.invalid",profile:"daniel",asOf:date,backup:globalThis.OLOBackupStore,sessionClock:()=>1000,password:"synthetic strict UI passphrase",confirmation:"start-synthetic-lab-only",mode:"unlock"});try{return (await mounted.app.view(date)).financial.operatingBalance.evidenceCRC}finally{mounted.lock()}},{origin,date});
  assert.equal(recovered,395000);
 });
