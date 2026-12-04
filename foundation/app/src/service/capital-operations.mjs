@@ -33,13 +33,13 @@ function planSummary(l,p,plan,asOf){
 }
 function eligible(l,m,asOf){return m.foundationOrdinary===true&&m.type==="Gasto"&&dateOK(m.date)&&m.date<=asOf&&!m.financedDebtId&&!m.debtId&&!m.receivableChargeId&&!list(l,"projectLinks").some(x=>x.movementId===m.id)}
 export function capitalModel(l,asOf,module){
- if(module==="capital")return {reserves:l.reserves.filter(r=>r.foundationReserve===true).map(r=>({id:r.id,name:r.name,type:r.type,currency:r.openingCurrency,target:r.target,balance:reserveBalance(l,r,asOf)})),categories:l.categories.filter(c=>c.type==="Gasto"&&c.active!==false&&c.budgetable!==false).map(c=>({id:c.id,name:c.name}))};
+ if(module==="capital")return {reserves:l.reserves.filter(r=>r.foundationReserve===true).map(r=>({id:r.id,name:r.name,type:r.type,currency:r.openingCurrency,target:r.target,budgetCategoryId:r.budgetCategoryId??"",balance:reserveBalance(l,r,asOf)})),categories:l.categories.filter(c=>c.type==="Gasto"&&c.active!==false&&c.budgetable!==false).map(c=>({id:c.id,name:c.name}))};
  const projects=list(l,"projects").filter(p=>p.foundationProject===true&&p.status==="active");
- return {projects:projects.map(p=>({id:p.id,name:p.name,budget:p.budget,currency:p.currency,links:list(l,"projectLinks").filter(x=>x.projectId===p.id).length,plans:list(l,"projectPlans").filter(x=>x.projectId===p.id&&x.foundationPlan===true).map(x=>({id:x.id,name:x.name,dueDate:x.dueDate,amount:x.amount,...(planSummary(l,p,x,asOf)||{actual:null,remaining:null})}))})),movements:l.movements.filter(m=>eligible(l,m,asOf)).map(m=>({id:m.id,description:m.description||m.category||m.type,amount:m.amount,currency:m.currency,date:m.date}))};
+ return {projects:projects.map(p=>({id:p.id,name:p.name,budget:p.budget,currency:p.currency,links:list(l,"projectLinks").filter(x=>x.projectId===p.id).length,linkDetails:list(l,"projectLinks").filter(x=>x.projectId===p.id&&x.foundationLink===true).map(x=>({id:x.id,movementId:x.movementId,description:l.movements.find(m=>m.id===x.movementId)?.description??x.movementId,planId:x.planId??""})),plans:list(l,"projectPlans").filter(x=>x.projectId===p.id&&x.foundationPlan===true).map(x=>({id:x.id,name:x.name,dueDate:x.dueDate,amount:x.amount,...(planSummary(l,p,x,asOf)||{actual:null,remaining:null})}))})),movements:l.movements.filter(m=>eligible(l,m,asOf)).map(m=>({id:m.id,description:m.description||m.category||m.type,amount:m.amount,currency:m.currency,date:m.date}))};
 }
 export function applyCapital(l,c,asOf,at,available){
  check(c&&typeof c==="object"&&!Array.isArray(c)&&dateOK(asOf)&&unique(l,c.id),"Invalid or duplicate operation ID");
- const allowed={createReserve:["name","type","target","budgetCategoryId","currency"],reserveTransfer:["reserveId","type","amount","fxBuy","fxSell","fxDate"],createProject:["name","budget","currency"],createPlan:["projectId","name","amount","dueDate"],linkProject:["projectId","movementId","planId"]}[c.kind];
+ const allowed={createReserve:["name","type","target","budgetCategoryId","currency"],updateReserve:["reserveId","name","target"],reserveTransfer:["reserveId","type","amount","fxBuy","fxSell","fxDate"],createProject:["name","budget","currency"],createPlan:["projectId","name","amount","dueDate"],updatePlan:["projectId","planId","name","amount","dueDate"],unlinkProject:["projectId","linkId","confirmation"],linkProject:["projectId","movementId","planId"]}[c.kind];
  check(allowed&&Object.keys(c).every(k=>["kind","id",...allowed].includes(k)),"Unsupported capital command");
  let delta=0,record;
  if(c.kind==="createReserve"){
@@ -48,6 +48,12 @@ export function applyCapital(l,c,asOf,at,available){
   const currency=c.currency??"CRC";check(["CRC","USD"].includes(currency),"Invalid reserve currency");
   record={id:c.id,name:c.name.trim(),type:c.type,openingDate:asOf,openingAmount:0,openingCurrency:currency,target:c.target,targetCurrency:currency,budgetCategoryId:c.budgetCategoryId,foundationReserve:true};
   l.reserves.push(record);
+ }else if(c.kind==="updateReserve"){
+  const rs=l.reserves.filter(r=>r.id===c.reserveId),r=rs[0],balance=r&&reserveBalance(l,r,asOf);
+  check(rs.length===1&&balance!==null&&label(c.name)&&amount(c.target),"Reserve requires review or invalid target");
+  const before={name:r.name,target:r.target};r.name=c.name.trim();r.target=c.target;
+  check(reserveBalance(l,r,asOf)===balance,"Reserve balance changed");
+  record={reserveId:r.id,before,after:{name:r.name,target:r.target}};
  }else if(c.kind==="reserveTransfer"){
   const rs=l.reserves.filter(r=>r.id===c.reserveId),r=rs[0],balance=r&&reserveBalance(l,r,asOf);
   check(rs.length===1&&balance!==null&&amount(c.amount)&&c.amount>0&&["Aporte","Retiro a operación","Rendimiento","Uso objetivo"].includes(c.type),"Only new single-currency reserve operations supported");
@@ -74,6 +80,19 @@ export function applyCapital(l,c,asOf,at,available){
   check(ps.length===1&&label(c.name)&&amount(c.amount)&&c.amount>0&&dateOK(c.dueDate)&&c.dueDate>=asOf,"Invalid project commitment");
   record={id:c.id,projectId:c.projectId,name:c.name.trim(),amount:c.amount,dueDate:c.dueDate,bucketId:"",status:"pending",foundationPlan:true};
   l.projectPlans=list(l,"projectPlans");l.projectPlans.push(record);
+ }else if(c.kind==="updatePlan"){
+  const ps=list(l,"projects").filter(p=>p.id===c.projectId&&p.foundationProject===true&&p.status==="active");
+  const plans=list(l,"projectPlans").filter(p=>p.id===c.planId&&p.projectId===c.projectId&&p.foundationPlan===true&&p.status==="pending"),p=plans[0];
+  check(ps.length===1&&plans.length===1&&label(c.name)&&amount(c.amount)&&c.amount>0&&dateOK(c.dueDate)&&c.dueDate>=asOf,"Invalid project commitment");
+  const current=planSummary(l,ps[0],p,asOf);check(current&&cents(c.amount)>=cents(current.actual),"Plan cannot be below matched spending");
+  const before=structuredClone(p);p.name=c.name.trim();p.amount=c.amount;p.dueDate=c.dueDate;
+  check(planSummary(l,ps[0],p,asOf)?.actual===current.actual,"Project actual changed");record={planId:p.id,before,after:structuredClone(p)};
+ }else if(c.kind==="unlinkProject"){
+  const ps=list(l,"projects").filter(p=>p.id===c.projectId&&p.foundationProject===true&&p.status==="active");
+  const links=list(l,"projectLinks"),matches=links.filter(x=>x.id===c.linkId&&x.projectId===c.projectId&&x.foundationLink===true);
+  check(c.confirmation==="unlink-synthetic-project-expense"&&ps.length===1&&matches.length===1,"Explicit unlink of new Foundation link required");
+  const old=matches[0];check(l.movements.filter(m=>m.id===old.movementId).length===1,"Linked expense requires review");
+  l.projectLinks=links.filter(x=>x!==old);record={before:structuredClone(old),after:null};
  }else{
   const ps=list(l,"projects").filter(p=>p.id===c.projectId&&p.foundationProject===true&&p.status==="active");
   check(ps.length===1,"Only new active project supported");
@@ -83,7 +102,7 @@ export function applyCapital(l,c,asOf,at,available){
    const plans=list(l,"projectPlans").filter(p=>p.id===c.planId&&p.projectId===c.projectId&&p.foundationPlan===true&&p.status==="pending");
    check(plans.length===1&&ms[0].currency===ps[0].currency&&planSummary(l,ps[0],plans[0],asOf)!==null,"Commitment requires same-currency expense and valid project");
   }
-  record={id:c.id,projectId:c.projectId,movementId:c.movementId,bucketId:"",...(c.planId?{planId:c.planId}:{})};
+  record={id:c.id,projectId:c.projectId,movementId:c.movementId,bucketId:"",foundationLink:true,...(c.planId?{planId:c.planId}:{})};
   l.projectLinks=list(l,"projectLinks");l.projectLinks.push(record);
  }
  l.foundationCapitalAudit=list(l,"foundationCapitalAudit");l.foundationCapitalAudit.push({id:c.id,kind:c.kind,at,record:structuredClone(record)});
