@@ -416,7 +416,24 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const latest=await state();
   check(sameJson(s,latest),"Local ledger changed; refresh first");
   await authorized();
-  return {...identity,...proposal,remoteRevision:remote.revision,remoteDigest:remote.sha256,proposedDigest,receiptUnresolved:s.pending.inFlight,asOf};
+  return {...identity,...proposal,applyAllowed:proposal.status==="preview_ready"&&!!encryptedCache&&!s.pending.inFlight&&!s.queued&&!s.reconciliationArchive,remoteRevision:remote.revision,remoteDigest:remote.sha256,proposedDigest,receiptUnresolved:s.pending.inFlight,asOf};
+ }
+ // Explicit Lab rehearsal; never upload here. Normal sync still uses server
+ // parent CAS and read-back receipt. Recompute the exact reviewed proposal.
+ async function applySyncReconciliation({asOf,expectedGeneration,remoteRevision,remoteDigest,proposedDigest,confirmation}={}){
+  check(encryptedCache&&confirmation==="apply-synthetic-reconciliation","Explicit encrypted Lab reconciliation required");
+  check(dateOK(asOf)&&Number.isSafeInteger(expectedGeneration)&&Number.isSafeInteger(remoteRevision)&&typeof remoteDigest==="string"&&/^[a-f0-9]{64}$/.test(remoteDigest)&&typeof proposedDigest==="string"&&/^[a-f0-9]{64}$/.test(proposedDigest),"Invalid reconciliation review");
+  const s=await state();
+  check(s.generation===expectedGeneration&&s.confirmed&&s.pending&&!s.pending.inFlight&&!s.queued,"Pending receipt unresolved or local state changed");
+  check(!s.reconciliationArchive,"Reconciliation archive occupied");
+  const remote=await transport.pull();await authorized();
+  check(remote&&remote.revision===remoteRevision&&remote.sha256===remoteDigest&&remote.revision>s.revision,"Remote ledger changed; review again");
+  const proposal=appendReconciliation(parse(s.confirmed),parse(s.pending.raw),parse(remote.raw),asOf);
+  check(proposal.status==="preview_ready"&&await fingerprint(proposal.raw)===proposedDigest,"Reconciliation proposal changed; review again");
+  await authorized();
+  const saved=await cache.stageReconciliation({remote,raw:proposal.raw,operationId:op(),expectedGeneration,expectedPendingId:s.pending.id,expectedPendingDigest:s.pending.digest,proposedDigest});
+  await authorized();
+  return {...summary(saved),status:"staged",archived:true,uploaded:false};
  }
  async function reviewSyncConflict(){await authorized();const result=await inspectSyncConflict({cache,transport});await authorized();return result}
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
@@ -437,5 +454,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,reviewSyncConflict,previewSyncReconciliation,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,prepareBackup,verifyBackup,lock});
 }
