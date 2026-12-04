@@ -660,3 +660,21 @@ test("F5.3.6/F5.4: queued draft retains exact bytes and historical CRC in isolat
  assert(r.receipt.pending&&r.receipt.queued);assert.deepEqual(r.review.snapshots.map(v=>[v.kind,v.balanceCRC]),[["confirmed",100000],["pending",99000],["queued",97000]]);
  assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),2);
 });
+
+test("Foundation Lab: historical monthly balance and budget pace use recorded FX and preserve generations",async t=>{
+ const x=await setup(t),data=fixture();
+ data.movements.push({id:"synthetic-november-expense",date:"2026-11-30",period:"p",categoryId:"food",type:"Gasto",amount:10,currency:"USD",fxDate:"2026-11-30",fxBuy:480,fxSell:500,seq:1});
+ data.movementSeq=1;
+ await seed(x.a,JSON.stringify(data));await add(x.a,movement("synthetic-december-expense",1000));
+ const v=await x.a.view(asOf),d=v.dashboard;
+ assert.deepEqual(d.liquidity,[{date:"2026-11-30",label:"2026-11",balanceCRC:95000},{date:asOf,label:"Hoy",balanceCRC:94000}]);
+ assert.deepEqual(d.pace,{elapsedDays:3,daysInMonth:31,plannedCRC:20000,actualCRC:6000,consumedRatio:.3});
+ assert.equal(v.generation,2);assert.equal(count(x.d),0);
+});
+test("Foundation Lab: historical uncertainty is a gap, not a projected or zero balance",async t=>{
+ const x=await setup(t),data=fixture();
+ data.movements.push({id:"synthetic-missing-historical-rate",date:"2026-11-30",period:"p",categoryId:"food",type:"Gasto",amount:10,currency:"USD",seq:1});
+ data.movementSeq=1;
+ await seed(x.a,JSON.stringify(data));const d=(await x.a.view(asOf)).dashboard;
+ assert(d.liquidity.every(p=>p.balanceCRC===null));assert.equal(d.pace.consumedRatio,null);assert.equal(d.budgetRemaining,null);
+});
