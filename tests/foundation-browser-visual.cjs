@@ -274,6 +274,15 @@ test("Foundation closure Chromium: strict session lock clears already-rendered m
  },{origin,date,ledger:fixture()});
  assert.match(await page.locator("#profileContent").innerText(),/395/);
  await page.locator("#oneSettingsBtn").click();await page.locator("#oneSettingsDialog").waitFor({state:"visible"});
+ await page.locator("#lab-recovery-password").fill("synthetic independent backup phrase");
+ const [download]=await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:"Exportar respaldo cifrado"}).click()]);
+ assert.match(download.suggestedFilename(),/^olo-daniel-lab-[a-f0-9]{64}\.olo-device-recovery\.json$/);
+ await page.getByText("Exportación iniciada.",{exact:false}).waitFor();
+ const filePath=await download.path();
+ await page.locator("#lab-recovery-file").setInputFiles({name:download.suggestedFilename(),mimeType:"application/json",buffer:fs.readFileSync(filePath)});
+ await page.locator("#lab-recovery-password").fill("synthetic independent backup phrase");
+ await page.getByRole("button",{name:"Verificar respaldo"}).click();
+ await page.getByText("Archivo verificado. Almacenamiento independiente aún no certificado.",{exact:true}).waitFor();
  await page.evaluate(()=>window.dispatchEvent(new Event("offline")));
  assert.equal(await page.locator("#profileContent").innerText(),"");assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);
  assert.equal(await page.locator("#oneSettingsDialog").isVisible(),false);assert.equal(await page.locator("#profileIdentity").innerText(),"");
