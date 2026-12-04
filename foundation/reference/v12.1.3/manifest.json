@@ -1,0 +1,147 @@
+{
+  "version": "12.1.3",
+  "sourceCommit": "e82b7924e9d3acc5288048adff6604b2242185c3",
+  "sourceTree": "bd6d2dd4707aa48369ad5dc0155a2ce5acdd7f34",
+  "files": [
+    {
+      "path": "index.html",
+      "sha": "899ab8befae38fb9af472c90f4d41f1c9ce50045",
+      "bytes": 718057
+    },
+    {
+      "path": "lab/index.html",
+      "sha": "4c732fb8d74fa8c51efd23f75cafe1518b4c0e9c",
+      "bytes": 718082
+    },
+    {
+      "path": "lab/site.webmanifest",
+      "sha": "86756a9dd24f52e04db9d0f11555dd38f1949ce1",
+      "bytes": 332
+    },
+    {
+      "path": "mobile-pilot/desktop.css",
+      "sha": "b9ebd8657edd0869f6699ab4d4522722300fd6df",
+      "bytes": 1954
+    },
+    {
+      "path": "mobile-pilot/desktop.js",
+      "sha": "ab8773a721d4d3f1332bc103b56845dcffbf0840",
+      "bytes": 18457
+    },
+    {
+      "path": "mobile-pilot/public/split-fare.js",
+      "sha": "78f91d2bacd123e23a89569f77f6a9fe7b1998ca",
+      "bytes": 3650
+    },
+    {
+      "path": "scripts/build-app.cjs",
+      "sha": "1736e19041b441d8f8e394db61f56758af1a4cd0",
+      "bytes": 2444
+    },
+    {
+      "path": "scripts/build-lab.cjs",
+      "sha": "a2bf2b5601203e1213707d6d098f36439c8ae5fb",
+      "bytes": 3362
+    },
+    {
+      "path": "site.webmanifest",
+      "sha": "384f7c0601d1bc421834d18e1e3569d597781b53",
+      "bytes": 321
+    },
+    {
+      "path": "src/app-shell.html",
+      "sha": "87937d0a1156e15d9bc3d98214eb79d304ee0a51",
+      "bytes": 97600
+    },
+    {
+      "path": "src/modules/00-model-and-setup.js",
+      "sha": "ad48ad44f8f00df0b891493a20ffbdd47e4d0623",
+      "bytes": 49035
+    },
+    {
+      "path": "src/modules/10-persistence-and-currency.js",
+      "sha": "87f9494fadca8a0df82db07faadcc1aff280ec41",
+      "bytes": 53916
+    },
+    {
+      "path": "src/modules/20-dashboard-budget.js",
+      "sha": "8bc2a1111a8a4060fb04d4fc11d92fe84ddb0fcc",
+      "bytes": 29907
+    },
+    {
+      "path": "src/modules/30-debts-and-collections.js",
+      "sha": "cf9447ed14f8814892e5a74a73e4875a0ce9f507",
+      "bytes": 52049
+    },
+    {
+      "path": "src/modules/35-future.js",
+      "sha": "1346edceea6aa9d59bd11b79ad55cb4d92c1eecb",
+      "bytes": 13802
+    },
+    {
+      "path": "src/modules/36-scenarios.js",
+      "sha": "9ba3c14bde97da02a7c09ec59c8ae34068ac38d5",
+      "bytes": 10072
+    },
+    {
+      "path": "src/modules/37-debt-simulator.js",
+      "sha": "7b231b0f8be8d83bc0eae2f627b48380b744d2df",
+      "bytes": 12667
+    },
+    {
+      "path": "src/modules/40-goals.js",
+      "sha": "6b803105065984b327ae8678563ae7c2c138f088",
+      "bytes": 12695
+    },
+    {
+      "path": "src/modules/45-projects.js",
+      "sha": "ddf841980ac446a6ad00bdf5adac425e2781b8bf",
+      "bytes": 36514
+    },
+    {
+      "path": "src/modules/50-reports-and-movements.js",
+      "sha": "ecda214db08d7dcb421ebb156ae4bd5bbc10780f",
+      "bytes": 66826
+    },
+    {
+      "path": "src/modules/60-forms-and-events.js",
+      "sha": "8367e642946b2f040878c455a53c7fa43090f2ba",
+      "bytes": 58561
+    },
+    {
+      "path": "src/modules/70-views-and-filters.js",
+      "sha": "9fdffd21a5969ac285d0df68efcdb4149965f315",
+      "bytes": 33882
+    },
+    {
+      "path": "src/modules/80-debt-schedule.js",
+      "sha": "43e28285353c67fc950fc53ae1e968113246b571",
+      "bytes": 13895
+    },
+    {
+      "path": "src/modules/90-quick-actions-startup.js",
+      "sha": "ed8d6dcbbd1629064ed8cb9f3d50bcbf1218089d",
+      "bytes": 20155
+    },
+    {
+      "path": "src/styles/app.css",
+      "sha": "096fd0bba36084596aeae823704ae5f13383cc05",
+      "bytes": 156510
+    },
+    {
+      "path": "tests/financial-trust-v10-9.test.cjs",
+      "sha": "7eec23ab1c8b2790f0fba4af8fd09df270ca0e67",
+      "bytes": 7533
+    },
+    {
+      "path": "tests/v12-0-debt-rates-safety.test.cjs",
+      "sha": "6822a18d902463562fc816825e0e5185657c2205",
+      "bytes": 4651
+    },
+    {
+      "path": "tests/v12-1-header-layout.test.cjs",
+      "sha": "6a241b729ecb4ccb8d9d26cdebc246d48f051968",
+      "bytes": 3355
+    }
+  ]
+}
