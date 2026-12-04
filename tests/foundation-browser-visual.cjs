@@ -348,3 +348,33 @@ test("Foundation closure Chromium: strict session lock clears already-rendered m
  const recovered=await page.evaluate(async({origin,date})=>{const {startAuthenticatedLab}=await import("/foundation/app/src/ui/lab-bootstrap.mjs");const mounted=await startAuthenticatedLab({document,origin,productionOrigin:"https://prod.invalid",profile:"daniel",asOf:date,backup:globalThis.OLOBackupStore,sessionClock:()=>1000,password:"synthetic strict UI passphrase",confirmation:"start-synthetic-lab-only",mode:"unlock"});try{return (await mounted.app.view(date)).financial.operatingBalance.evidenceCRC}finally{mounted.lock()}},{origin,date});
  assert.equal(recovered,395000);
 });
+
+test("Foundation integrated entry: actual browser unlock screen, encrypted pull, lock and reopening",async t=>{
+ const {buildSyntheticLabAssets}=require("../foundation/app/scripts/build-synthetic-lab.cjs");
+ const assets=buildSyntheticLabAssets({origin,productionOrigin:"https://prod.invalid"});
+ assert.equal(assets.deployAllowed,false);assert.equal(assets.get(origin+"/index.html"),null);assert.equal(assets.get(origin+"/.git/config"),null);
+ assert.throws(()=>buildSyntheticLabAssets({origin:"https://example.com",productionOrigin:"https://prod.invalid"}),/Synthetic/);
+ const context=await browser.newContext({viewport:{width:390,height:844},locale:"es-CR",timezoneId:"America/Costa_Rica",serviceWorkers:"block"});t.after(()=>context.close());
+ const raw=JSON.stringify(fixture());let signedIn=false,pulls=0;
+ await context.route("**/*",async route=>{
+  const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
+  if(u.pathname==="/auth/session")return route.fulfill({status:signedIn?200:401,contentType:"application/json",body:JSON.stringify(signedIn?{profile:"daniel",sessionBinding:"a".repeat(64),expiresAt:Math.floor(Date.now()/1000)+3600}:{error:"authentication_required"})});
+  if(u.pathname==="/api/v1/lab/ledger"){
+   assert.equal(route.request().method(),"GET");assert.equal(route.request().headers()["x-olo-expected-profile"],"daniel");assert.equal(route.request().headers()["x-olo-session-binding"],"a".repeat(64));pulls++;
+   return route.fulfill({contentType:"application/json",headers:{"X-OLO-Profile":"daniel","X-OLO-Scope":"lab","X-OLO-Revision":"1","X-OLO-SHA256":sha(raw)},body:raw});
+  }
+  const a=assets.get(u.href);if(!a)return route.abort();return route.fulfill(a);
+ });
+ const page=await context.newPage();await page.goto(origin+"/");
+ await page.getByRole("button",{name:"Ingresar con Google"}).waitFor();assert.equal(await page.locator("#olo-profile-lab").isVisible(),false);
+ signedIn=true;await page.reload();await page.getByRole("button",{name:"Abrir Lab"}).waitFor();
+ const pass="synthetic entry passphrase";
+ await page.locator("#lab-password").fill(pass);await page.locator('input[name="mode"][value="create"]').check();await page.locator("#lab-create-confirm").check();await page.getByRole("button",{name:"Abrir Lab"}).click();
+ await page.locator("#olo-profile-lab").waitFor({state:"visible"});
+ await page.locator("#oneSettingsBtn").click();await page.getByRole("button",{name:"Sincronizar",exact:true}).click();await page.getByText("Sincronización confirmada.",{exact:true}).waitFor();await page.locator("#oneSettingsDialog [data-close]").click();
+ assert.equal(pulls,1);assert.match(await page.locator("#profileContent").innerText(),/395/);
+ await page.evaluate(()=>window.dispatchEvent(new Event("offline")));await page.getByRole("button",{name:"Volver a ingresar"}).waitFor();assert.equal(await page.locator("#olo-profile-lab").isVisible(),false);assert.equal(await page.locator("#profileContent").innerText(),"");
+ await page.getByRole("button",{name:"Volver a ingresar"}).click();await page.getByRole("button",{name:"Abrir Lab"}).waitFor();
+ await page.locator("#lab-password").fill("synthetic wrong passphrase");await page.getByRole("button",{name:"Abrir Lab"}).click();await page.getByText("No se pudo abrir el almacenamiento.",{exact:false}).waitFor();assert.equal(await page.locator("#olo-profile-lab").isVisible(),false);
+ await page.locator("#lab-password").fill(pass);await page.getByRole("button",{name:"Abrir Lab"}).click();await page.locator("#olo-profile-lab").waitFor({state:"visible"});assert.match(await page.locator("#profileContent").innerText(),/395/);assert.equal(pulls,1);
+});
