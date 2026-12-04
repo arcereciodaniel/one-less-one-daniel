@@ -59,6 +59,31 @@ export async function inspectLabRecoveryBundle({file,password,profile,expectedId
   return {state,receipt:{id:expectedId,sha256:sha,profile,scope:"lab",generation:state.generation,revision:state.revision,pending:!!state.pending,queued:!!state.queued,archive:!!state.reconciliationArchive,verified:true,independent:false,restoreAllowed:false}};
  }finally{vault.lock()}
 }
+// Restore only into a content-addressed, read-only rehearsal namespace.
+// No active cache, transport or legacy storage is accessed.
+export async function rehearseLabRecovery({file,password,profile,expectedId,rehearsalPassword,indexedDB,authorize,confirmation,review}={}){
+ ensure(confirmation==="restore-synthetic-rehearsal-only"&&typeof authorize==="function"&&typeof review==="function","Explicit synthetic recovery rehearsal required");
+ ensure(typeof rehearsalPassword==="string"&&rehearsalPassword!==password,"Separate rehearsal password required");
+ async function authorized(){
+  const actor=await authorize();
+  ensure(actor?.profile===profile&&Array.isArray(actor.scopes)&&actor.scopes.includes("lab"),"Recovery authorization required");
+ }
+ await authorized();
+ const source=await inspectLabRecoveryBundle({file,password,profile,expectedId});
+ await authorized();
+ const options={profile,scope:"lab",password:rehearsalPassword,indexedDB,rehearsalId:source.receipt.sha256};
+ const created=await openEncryptedLabStore({...options,mode:"create",initialState:source.state});
+ try{ensure(JSON.stringify(await created.load())===JSON.stringify(source.state),"Rehearsal write mismatch")}finally{created.close()}
+ await authorized();
+ const reopened=await openEncryptedLabStore({...options,mode:"unlock"});
+ try{
+  const recovered=await verifyStateBytes(validateStateFor(await reopened.load(),profile,"lab",true));
+  ensure(JSON.stringify(recovered)===JSON.stringify(source.state),"Rehearsal read-back mismatch");
+  const result=await review(structuredClone(recovered));
+  await authorized();
+  return {status:"rehearsal_verified",receipt:{...source.receipt,exactState:true,isolated:true,restoreAllowed:false,uploadAllowed:false},review:result};
+ }finally{reopened.close()}
+}
 export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexedDB,encrypted}={}){
  ensure(["daniel","glory"].includes(profile)&&["production","lab"].includes(scope),"Invalid local identity");
  ensure(indexedDB&&typeof indexedDB.open==="function","IndexedDB unavailable");
