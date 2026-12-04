@@ -4,6 +4,9 @@ import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import {IDBFactory} from "fake-indexeddb";
+import {createLabApplication} from "../foundation/app/src/service/lab-application.mjs";
+import {createLegacyMigration} from "../foundation/app/src/profile/legacy-migration.mjs";
+import {openProfilePreferences} from "../foundation/app/src/profile/ui-preferences.mjs";
 import {createLabRuntime} from "../src/foundation/runtime/lab-runtime.mjs";
 import {openLocalLedger} from "../src/foundation/local/ledger-cache.mjs";
 import {createTransport,syncOnce} from "../src/foundation/local/sync-engine.mjs";
@@ -104,4 +107,77 @@ test("F2 integrated: runtime rechecks database identity, rejects unexpected Goog
  x.a.d.exec("DROP TRIGGER olo_auth_identity_no_delete; DELETE FROM olo_auth_identity");
  assert.equal((await x.call("/auth/google/start","POST")).status,503);
  assert.equal(count(x.p),0);
+});
+
+const auditDate="2026-12-03";
+function profileFixture(profile){
+ const isDaniel=profile==="daniel";
+ return {version:6.2,categorySchemaVersion:1,incomeSchemaVersion:1,settings:{payDays:isDaniel?{first:14,second:28}:{first:15,second:30},displayCurrency:isDaniel?"CRC":"USD",fxBuy:490,fxSell:510},periods:[{key:"p",date:"2026-11-28",budgetMonth:"2026-12",fortnight:1,quarter:"2026-T4",opening:isDaniel?100000:200000,categoryBudgets:{food:isDaniel?40000:30000}}],categories:[{id:"food",name:"Comida",type:"Gasto",active:true}],movements:[{id:"same-original-id",date:"2026-12-01",period:"p",categoryId:"food",type:"Gasto",amount:isDaniel?10:20,currency:"USD",fxDate:"2026-12-01",fxBuy:480,fxSell:500,seq:1,description:isDaniel?"Synthetic D":"Synthetic G"}],movementSeq:1,debts:[],reserves:[],reconciliations:[],reserveMovements:[],sharedCharges:[],sharedChargeGroups:[],receivableRecurring:[],...(isDaniel?{projects:[{id:"p1",name:"Synthetic project",status:"active"}],projectLinks:[],projectPlans:[]}:{}),opaque:{profile,keep:"保留"}};
+}
+function signedClient(x,t,indexedDB,initialCookie){
+ let cookie=initialCookie;
+ const authorize=async()=>{const r=await x.call("/auth/session","GET",cookie);if(!r.ok)return null;const a=await r.json();return {profile:a.profile,scopes:["lab"]}};
+ const fetcher=async(url,init)=>{const h=new Headers(init.headers);h.set("cookie",cookie||"");if(init.method==="PUT")h.set("origin",origin);return x.runtime.fetch(new Request(url,{method:init.method,headers:h,body:init.body}))};
+ async function open(profile){const a=await createLabApplication({origin,productionOrigin,scope:"lab",profile,authorize,fetcher,indexedDB,backup:S,clock:()=>auditDate+"T18:00:00.000Z"});t.after(()=>a.lock());return a}
+ async function preferences(profile){const p=await openProfilePreferences({profile,authorize,indexedDB});t.after(()=>p.close());return p}
+ return {authorize,open,preferences,setCookie:v=>cookie=v};
+}
+async function verifiedSyntheticCopy(client,profile){
+ const raw=JSON.stringify(profileFixture(profile),null,2)+"\n",password="synthetic source phrase "+profile,labPassword="synthetic Lab phrase "+profile;
+ const p=await S.prepare({raw,password,profile,scope:"production"});
+ const migration=createLegacyMigration({profile,authorize:client.authorize,backup:S}),args={file:new File([p.text],p.id),password,sourceProfile:profile,sourceScope:"production",confirmed:true,asOf:auditDate};
+ const report=await migration.review(args);assert.equal(report.status,"copy_review_ready");assert.equal(report.uploadAllowed,false);
+ const params={...args,labPassword,confirmation:"export-lab-review-copy",expectedSourceSHA256:report.sourceSHA256,expectedSourceBackupId:report.sourceBackupId};
+ const copy=await migration.prepareReviewCopy(params),labFile=new File([copy.text],copy.id);
+ const receipt=await migration.verifyReviewCopy({...params,labFile,expectedLabId:copy.id});
+ assert.equal(receipt.exactBytes,true);assert.equal(receipt.restoreAllowed,false);assert.equal(receipt.uploadAllowed,false);
+ const recovered=await S.verifyFile({file:labFile,password:labPassword,profile,scope:"lab",expectedId:copy.id});
+ assert.equal(recovered.raw,raw);
+ // Only this CI synthetic fixture is explicitly seeded; real import remains blocked.
+ return {raw:recovered.raw,password,labPassword,file:args.file,labFile,id:copy.id,report};
+}
+test("F4.5: signed dual-profile sessions, exact encrypted review copies, same browser, independent preferences and two-device synchronization",async t=>{
+ const x=await setup(t),d=await x.login("daniel"),g=await x.login("glory");assert(d.cookie&&g.cookie);
+ const idb=new IDBFactory(),client=signedClient(x,t,idb,d.cookie),a=await client.open("daniel"),dp=await client.preferences("daniel");
+ const dc=await verifiedSyntheticCopy(client,"daniel");
+ await a.seed({raw:dc.raw,expectedGeneration:0,confirmation:"synthetic-lab-only"});
+ const pd=await dp.update({patch:{theme:"dark",displayCurrency:"USD",modules:{projects:true}},expectedGeneration:0});
+ const dv=await a.view(auditDate,pd,"movements");assert.equal(dv.financial.operatingBalance.evidenceCRC,95000);assert.deepEqual(dv.moduleView.rows[0].slice(4),[{amount:10,currency:"USD"},{amount:5000,currency:"CRC"}]);
+ assert.equal((await a.synchronize()).status,"synced");assert.equal((await x.transport(d.cookie).pull()).raw,dc.raw);
+ client.setCookie(g.cookie);await assert.rejects(a.view(auditDate),/authorization/);await assert.rejects(dp.load(),/authorization/);
+ const b=await client.open("glory"),gp=await client.preferences("glory"),gc=await verifiedSyntheticCopy(client,"glory");assert((await b.view(auditDate)).empty);
+ await b.seed({raw:gc.raw,expectedGeneration:0,confirmation:"synthetic-lab-only"});
+ const gv=await b.view(auditDate,await gp.load(),"plan");assert.equal(gv.financial.operatingBalance.evidenceCRC,190000);
+ assert.equal(gv.configuration.theme,"light");assert.deepEqual(gv.configuration.payDays,{first:15,second:30});assert.equal(gv.configuration.modules.projects,false);
+ assert.equal(gv.moduleView.rows[0][3].amount,30000);assert.equal(gv.moduleView.rows[0][4].amount,10000);
+ assert.equal((await b.synchronize()).status,"synced");assert.equal((await x.transport(g.cookie,"glory").pull()).raw,gc.raw);
+ await assert.rejects(S.verifyFile({file:dc.labFile,password:dc.labPassword,profile:"glory",scope:"lab",expectedId:dc.id}));
+ // Same movement ID valid in distinct ledgers; no cross-profile deduplication.
+ const movement={id:"synthetic-shared-id-0001",date:auditDate,type:"Gasto",amount:2000,currency:"CRC",categoryId:"food",period:"p"};
+ await b.addCashMovement({movement,expectedGeneration:(await b.view(auditDate)).generation,asOf:auditDate});
+ assert.equal((await b.synchronize()).status,"synced");
+ client.setCookie(d.cookie);await a.addCashMovement({movement:{...movement,amount:1000},expectedGeneration:(await a.view(auditDate)).generation,asOf:auditDate});
+ assert.equal((await a.synchronize()).status,"synced");
+ const other=signedClient(x,t,new IDBFactory(),d.cookie),a2=await other.open("daniel");assert.equal((await a2.synchronize()).status,"synced");assert.equal((await a2.view(auditDate)).financial.operatingBalance.evidenceCRC,94000);
+ other.setCookie(g.cookie);const b2=await other.open("glory");assert.equal((await b2.synchronize()).status,"synced");assert.equal((await b2.view(auditDate)).financial.operatingBalance.evidenceCRC,188000);
+ const ds=JSON.parse((await x.transport(d.cookie).pull()).raw),gs=JSON.parse((await x.transport(g.cookie,"glory").pull()).raw);
+ assert.equal(ds.opaque.profile,"daniel");assert.equal(gs.opaque.profile,"glory");assert.equal(ds.movements.length,2);assert.equal(gs.movements.length,2);
+ assert.equal(ds.movements[1].amount,1000);assert.equal(gs.movements[1].amount,2000);assert.equal(count(x.d),2);assert.equal(count(x.g),2);assert.equal(count(x.p),0);
+ assert.equal((await dp.load()).theme,"dark");
+ // Device preferences are intentionally not cloud-synchronized.
+ other.setCookie(d.cookie);assert.equal((await (await other.preferences("daniel")).load()).theme,undefined);
+});
+test("F4.5: actual server logout prevents reuse, pending draft survives, other profile cannot access it",async t=>{
+ const x=await setup(t),d=await x.login("daniel"),g=await x.login("glory"),client=signedClient(x,t,new IDBFactory(),d.cookie),a=await client.open("daniel");
+ await a.seed({raw:JSON.stringify(profileFixture("daniel")),expectedGeneration:0,confirmation:"synthetic-lab-only"});
+ await a.synchronize();
+ await a.addCashMovement({movement:{id:"synthetic-logout-draft",date:auditDate,type:"Gasto",amount:3000,currency:"CRC",categoryId:"food",period:"p"},expectedGeneration:(await a.view(auditDate)).generation,asOf:auditDate});
+ assert.equal((await x.call("/auth/logout","POST",d.cookie)).status,200);
+ await assert.rejects(a.view(auditDate),/authorization/);await assert.rejects(a.synchronize(),/authorization/);
+ client.setCookie(g.cookie);const b=await client.open("glory");assert((await b.view(auditDate)).empty);assert.equal(count(x.g),0);
+ await assert.rejects(a.prepareBackup({password:"synthetic password phrase",expectedGeneration:2}),/authorization/);
+ const retry=await x.login("daniel");client.setCookie(retry.cookie);const v=await a.view(auditDate);assert(v.pending);assert.equal(v.financial.operatingBalance.evidenceCRC,92000);
+ const password="synthetic draft backup phrase",p=await a.prepareBackup({password,expectedGeneration:v.generation}),receipt=await a.verifyBackup({file:new File([p.text],p.id),password,expectedId:p.id,expectedGeneration:v.generation});
+ assert.equal(receipt.verified,true);assert.equal(receipt.independent,false);assert.equal(receipt.restoreAllowed,false);
+ assert.equal((await a.synchronize()).status,"synced");assert.equal(count(x.d),2);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
 });
