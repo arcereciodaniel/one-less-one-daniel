@@ -11,13 +11,15 @@ function parse(raw){
  assert(e&&typeof e==="object"&&gen(e.generation)&&typeof e.salt==="string","Invalid encrypted record");
  return e;
 }
-export async function openEncryptedLabStore({profile,scope,password,mode,indexedDB=globalThis.indexedDB,initialState}={}){
+export async function openEncryptedLabStore({profile,scope,password,mode,indexedDB=globalThis.indexedDB,initialState,rehearsalId}={}){
  assert(["daniel","glory"].includes(profile)&&scope==="lab","Invalid Lab store identity");
  assert(["create","unlock"].includes(mode),"Explicit create or unlock required");
  assert(indexedDB&&typeof indexedDB.open==="function","IndexedDB unavailable");
- if(mode==="create")assert(initialState?.generation===0,"Initial generation must be zero");
+ const rehearsal=rehearsalId!==undefined;
+ if(rehearsal)assert(typeof rehearsalId==="string"&&/^[a-f0-9]{64}$/.test(rehearsalId),"Invalid recovery rehearsal identity");
+ if(mode==="create")assert(rehearsal?gen(initialState?.generation):initialState?.generation===0,"Invalid initial generation");
  else assert(initialState===undefined,"Unlock cannot initialize");
- const request=indexedDB.open(NAME+profile,1);
+ const request=indexedDB.open(rehearsal?"olo-foundation-recovery-rehearsal-v1-"+profile+"-"+rehearsalId:NAME+profile,1);
  let rejected=false;
  request.onupgradeneeded=()=>request.result.createObjectStore("vault");
  const db=await new Promise((resolve,reject)=>{
@@ -83,7 +85,7 @@ export async function openEncryptedLabStore({profile,scope,password,mode,indexed
   return decrypt(raw);
  }
  async function compareAndSwap({expectedGeneration,state}={}){
-  check();assert(gen(expectedGeneration)&&expectedGeneration<Number.MAX_SAFE_INTEGER&&state?.generation===expectedGeneration+1,"Invalid next generation");
+  check();assert(!rehearsal,"Recovery rehearsal is read-only");assert(gen(expectedGeneration)&&expectedGeneration<Number.MAX_SAFE_INTEGER&&state?.generation===expectedGeneration+1,"Invalid next generation");
   const original=await read();assert(original!==undefined,"Encrypted state missing; recovery required");
   const current=await decrypt(original);
   assert(current.generation===expectedGeneration,"Encrypted state changed; reload before editing");
