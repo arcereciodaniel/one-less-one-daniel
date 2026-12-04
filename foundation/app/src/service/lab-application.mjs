@@ -1,6 +1,6 @@
 // F3.5: Lab application service. No legacy browser storage or production route.
 // Online identity is required on every command until secure offline unlock exists.
-import {openLocalLedger} from "../../../../src/foundation/local/ledger-cache.mjs";
+import {openLocalLedger,rehearseLabRecovery} from "../../../../src/foundation/local/ledger-cache.mjs";
 import {createTransport,syncOnce,inspectSyncConflict,recoverPendingReceipt} from "../../../../src/foundation/local/sync-engine.mjs";
 import {createFinancialEngine} from "../engine/financial-engine.mjs";
 import {auditFinancialLedger,recordedCRC} from "../engine/financial-audit.mjs";
@@ -485,6 +485,19 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
  // Export is not proof of storage; verification checks the actual selected file.
+ async function rehearseDeviceRecovery({file,password,expectedId,rehearsalPassword,confirmation,asOf}={}){
+  await authorized();check(encryptedCache&&dateOK(asOf),"Encrypted Lab and valid audit date required");
+  return rehearseLabRecovery({file,password,profile,expectedId,rehearsalPassword,indexedDB,authorize:authorized,confirmation,review:async s=>{
+   const snapshots=[["confirmed",s.confirmed],["pending",s.pending?.raw],["queued",s.queued?.raw],["archiveConfirmed",s.reconciliationArchive?.confirmed],["archivePending",s.reconciliationArchive?.pending?.raw]];
+   const rows=[];
+   for(const [kind,raw] of snapshots){
+    if(raw==null)continue;
+    const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf});
+    rows.push({kind,sha256:await fingerprint(raw),movementCount:ledger.movements.length,periodCount:ledger.periods.length,debtCount:ledger.debts.length,balanceCRC:audit.operatingBalance.evidenceCRC,balanceStatus:audit.operatingBalance.status,budgetStatus:audit.budget.status,debtStatus:audit.debt.status,findings:audit.findings});
+   }
+   return {asOf,snapshots:rows,financialReviewRequired:rows.some(r=>[r.balanceStatus,r.budgetStatus,r.debtStatus].includes("review_required")||r.findings.length>0),liveMigrationAllowed:false};
+  }});
+ }
  async function prepareDeviceRecovery({password,expectedGeneration,confirmation}={}){
   await authorized();check(encryptedCache&&confirmation==="export-synthetic-device-recovery","Explicit encrypted Lab recovery export required");
   const result=await cache.prepareRecoveryBundle({password,expectedGeneration});await authorized();return result;
@@ -508,5 +521,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,rehearseDeviceRecovery,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,lock});
 }
