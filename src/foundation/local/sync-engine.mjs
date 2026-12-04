@@ -79,3 +79,65 @@ export async function syncOnce({cache,transport}){
   return {status:e instanceof SyncError?e.code:"local_error"};
  }
 }
+
+// F5.3.4a: read-only three-way diagnosis. Never resolves, pushes, discards,
+// acknowledges, or rebases a snapshot. An equal digest is not a receipt.
+const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+function decodeLedger(raw){
+ if(typeof raw!=="string"||enc.encode(raw).length>MAX)fail("integrity");
+ let x;try{x=JSON.parse(raw)}catch{fail("integrity")}
+ if(!record(x)||x.version!==6.2||!["periods","movements","debts"].every(k=>Array.isArray(x[k])&&x[k].every(record)))fail("integrity");
+ return x;
+}
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function compareValue(base,local,remote){
+ const l=!equal(base,local),r=!equal(base,remote);
+ return !l&&!r?"unchanged":l&&!r?"local_only":!l&&r?"remote_only":equal(local,remote)?"same_change":"divergent";
+}
+function movementMap(ledger){
+ const m=new Map();
+ for(const x of ledger.movements){
+  if(typeof x.id!=="string"||!x.id.trim()||m.has(x.id))return null;
+  m.set(x.id,x);
+ }
+ return m;
+}
+function action(before,after){return equal(before,after)?"unchanged":before===undefined?"added":after===undefined?"removed":"modified"}
+export async function inspectSyncConflict({cache,transport}={}){
+ try{
+  const s=await cache.load();
+  if(s.scope!=="lab"||s.profile!==transport.profile||s.scope!==transport.scope)fail("identity");
+  if(!s.pending)return {status:"no_pending",generation:s.generation};
+  const remote=await transport.pull();
+  if(remote!==null&&(!validRevision(remote.revision)||remote.revision===0||!validDigest(remote.sha256)||typeof remote.raw!=="string"||enc.encode(remote.raw).length>MAX||await hash(remote.raw)!==remote.sha256))fail("integrity");
+  const latest=await cache.load();
+  if(latest.profile!==s.profile||latest.scope!==s.scope||latest.generation!==s.generation||latest.revision!==s.revision||latest.digest!==s.digest||!samePending(latest.pending,s.pending)||!equal(latest.queued,s.queued)||latest.confirmed!==s.confirmed)fail("local_changed");
+  const working=s.queued?.raw??s.pending.raw;
+  const local=decodeLedger(working);
+  const info={generation:s.generation,baseRevision:s.revision,remoteRevision:remote?.revision??0,pendingInFlight:s.pending.inFlight,queued:!!s.queued,readOnly:true,mergeAllowed:false};
+  if(remote===null)return {...info,status:s.revision===0?"remote_empty":"remote_missing"};
+  const server=decodeLedger(remote.raw);
+  if(remote.revision<s.revision||remote.revision===s.revision&&remote.sha256!==s.digest) return {...info,status:"remote_inconsistent"};
+  if(remote.revision===s.revision)return {...info,status:"same_base"};
+  if(s.confirmed===null)return {...info,status:"no_common_base",workingMatchesRemote:working===remote.raw};
+  const base=decodeLedger(s.confirmed);
+  const fields=[];
+  const fieldKeys=new Set([...Object.keys(base),...Object.keys(local),...Object.keys(server)]);
+  for(const key of [...fieldKeys].sort()){
+   if(key==="movements")continue;
+   const get=x=>Object.hasOwn(x,key)?x[key]:undefined;
+   const status=compareValue(get(base),get(local),get(server));
+   if(status!=="unchanged")fields.push({field:key,status});
+  }
+  const maps=[base,local,server].map(movementMap);
+  if(maps.some(m=>m===null))return {...info,status:"unreliable_movement_identity",fields};
+  const [b,l,r]=maps,ids=new Set([...b.keys(),...l.keys(),...r.keys()]),movements=[];
+  for(const id of [...ids].sort()){
+   const bv=b.get(id),lv=l.get(id),rv=r.get(id),status=compareValue(bv,lv,rv);
+   if(status!=="unchanged")movements.push({id,status,local:action(bv,lv),remote:action(bv,rv)});
+  }
+  // Array order may be financially meaningful, even with identical records.
+  const order=compareValue([...b.keys()],[...l.keys()],[...r.keys()]);
+  return {...info,status:"review_required",workingMatchesRemote:working===remote.raw,fields,movements,movementOrder:order};
+ }catch(e){return {status:e instanceof SyncError?e.code:"local_error"}}
+}
