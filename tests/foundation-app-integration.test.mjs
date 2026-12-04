@@ -290,7 +290,7 @@ test("F5.2.6: split USD expense conserves cash and allocates exact historical CR
  const m={...movement("synthetic-split-expense",20),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf,splits:[{categoryId:"food",amount:12},{categoryId:"transport",amount:8}]};
  await add(x.a,m);let v=await x.a.view(asOf,{},"movements");assert.equal(v.financial.operatingBalance.evidenceCRC,90000);
  assert.deepEqual(Object.fromEntries(v.financial.budget.actualCRC.map(r=>[r.categoryId,r.amountCRC])),{food:6000,transport:4000});
- assert.equal(v.moduleView.rows[0][2],"Food / Transport");assert.equal(v.cashForm.editable.length,0);
+ assert.equal(v.moduleView.rows[0][2],"Food / Transport");assert.equal(v.cashForm.editable.length,1);
  assert.equal((await x.a.view(asOf,{},"movements",{categoryId:"transport"})).moduleView.total,1);
  await assert.rejects(add(x.a,{...m,id:"synthetic-split-wrong",splits:[{categoryId:"food",amount:12},{categoryId:"transport",amount:7}]}),/equal total/);
  await assert.rejects(add(x.a,{...m,id:"synthetic-split-repeat",splits:[{categoryId:"food",amount:12},{categoryId:"food",amount:8}]}),/duplicate split/);
@@ -736,4 +736,25 @@ test("Foundation Lab: budget interval aggregation preserves original currencies,
  assert.equal(second.budgetForm.summary[0].planCRC,15300);
  assert.equal(quarter.generation,current.generation);assert.deepEqual(quarter.budgetForm.rows,current.budgetForm.rows);
  assert.equal((await x.a.view(asOf,{},"plan")).budgetForm.selection.value,"2026-12");assert.equal(count(x.d),0);
+});
+
+test("Foundation Lab: split editing preserves historic exchange rate, exact allocation and audit history",async t=>{
+ const x=await setup(t),data=fixture();data.categories.push({id:"transport",name:"Transport",type:"Gasto"});await seed(x.a,JSON.stringify(data));
+ const m={...movement("synthetic-edit-split-01",20),currency:"USD",fxDate:asOf,fxBuy:480,fxSell:500,splits:[{categoryId:"food",amount:12},{categoryId:"transport",amount:8}]};
+ await add(x.a,m);let v=await x.a.view(asOf,{},"movements");
+ assert.equal(v.cashForm.editable.length,1);assert.deepEqual(v.cashForm.editable[0].splits,m.splits);
+ const g=v.generation;
+ await assert.rejects(x.a.changeCashMovement({id:m.id,patch:{amount:25},expectedGeneration:g,asOf}),/equal total/);
+ assert.equal((await x.a.view(asOf)).generation,g);
+ await x.a.changeCashMovement({id:m.id,patch:{amount:25,categoryId:"transport",splits:[{categoryId:"transport",amount:15},{categoryId:"food",amount:10}],description:"Edited split",account:"Synthetic account",paymentMethod:"Card"},expectedGeneration:g,asOf});
+ v=await x.a.view(asOf,{},"movements");
+ assert.equal(v.financial.operatingBalance.evidenceCRC,87500);
+ assert.deepEqual(Object.fromEntries(v.financial.budget.actualCRC.map(r=>[r.categoryId,r.amountCRC])),{transport:7500,food:5000});
+ assert.equal(v.cashForm.editable[0].fxSell,500);assert.equal(v.cashForm.editable[0].account,"Synthetic account");assert.equal(v.cashForm.editable[0].description,"Edited split");
+ await x.a.changeCashMovement({id:m.id,patch:{splits:[],categoryId:"food"},expectedGeneration:v.generation,asOf});
+ v=await x.a.view(asOf,{},"movements");assert.equal(v.financial.operatingBalance.evidenceCRC,87500);assert.equal(v.financial.budget.actualCRC[0].amountCRC,12500);
+ await x.a.changeCashMovement({id:m.id,remove:true,confirmation:"delete-ordinary-lab-movement",expectedGeneration:v.generation,asOf});
+ v=await x.a.view(asOf);assert.equal(v.financial.operatingBalance.evidenceCRC,100000);
+ const password="synthetic split audit phrase",p=await x.a.prepareBackup({password,expectedGeneration:v.generation}),b=await backup.verifyFile({file:new File([p.text],p.id),password,profile:"daniel",scope:"lab",expectedId:p.id});
+ const l=JSON.parse(b.raw);assert.deepEqual(l.foundationCashAudit[0].before.splits,m.splits);assert.equal(l.foundationCashAudit.length,3);assert.equal(l.movementSeq,1);
 });
