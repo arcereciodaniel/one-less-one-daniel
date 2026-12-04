@@ -630,3 +630,33 @@ test("F5.3.6: reconciliation archive is included, stale generation and plaintext
  await a.synchronize();await assert.rejects(a.verifyDeviceRecovery({file,password,expectedId:bundle.id,expectedGeneration:state.generation}),/changed/);
  assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,94000);
 });
+
+test("F5.3.6/F5.4: restore exact device archive into isolated encrypted read-only rehearsal and audit balances",async t=>{
+ const {x,a,indexedDB,p}=await independentDraft(t);await applyPreview(a,p);
+ const {openLocalLedger}=await import("../src/foundation/local/ledger-cache.mjs"),{openEncryptedLabStore}=await import("../src/foundation/local/encrypted-ledger-store.mjs");
+ const cache=await openLocalLedger({profile:"daniel",scope:"lab",indexedDB,encrypted:encryptedOptions("unlock")});t.after(()=>cache.close());
+ const before=await cache.load(),password="synthetic source bundle phrase",rehearsalPassword="synthetic isolated target phrase";
+ const bundle=await a.prepareDeviceRecovery({password,expectedGeneration:before.generation,confirmation:"export-synthetic-device-recovery"});
+ const file=new File([bundle.text],bundle.id),args={file,password,expectedId:bundle.id,rehearsalPassword,confirmation:"restore-synthetic-rehearsal-only",asOf};
+ await assert.rejects(a.rehearseDeviceRecovery({...args,rehearsalPassword:password}),/Separate/);
+ const report=await a.rehearseDeviceRecovery(args);
+ assert.equal(report.status,"rehearsal_verified");assert.equal(report.receipt.exactState,true);assert.equal(report.receipt.restoreAllowed,false);assert.equal(report.receipt.uploadAllowed,false);
+ assert.deepEqual(report.review.snapshots.map(r=>[r.kind,r.balanceCRC]),[["confirmed",99000],["pending",94000],["archiveConfirmed",100000],["archivePending",95000]]);
+ assert.equal(report.review.liveMigrationAllowed,false);
+ const rehearsal=await openEncryptedLabStore({profile:"daniel",scope:"lab",password:rehearsalPassword,indexedDB,rehearsalId:bundle.sha256,mode:"unlock"});t.after(()=>rehearsal.close());
+ assert.deepEqual(await rehearsal.load(),before);
+ await assert.rejects(rehearsal.compareAndSwap({expectedGeneration:before.generation,state:{...before,generation:before.generation+1}}),/read-only/);
+ await assert.rejects(a.rehearseDeviceRecovery(args),/already exists/);
+ assert.deepEqual(await cache.load(),before);assert.equal(count(x.d),2);
+ x.actor("glory");await assert.rejects(a.rehearseDeviceRecovery(args),/authorization/);
+});
+test("F5.3.6/F5.4: queued draft retains exact bytes and historical CRC in isolated recovery",async t=>{
+ const x=await setup(t),indexedDB=new IDBFactory(),a=await x.open({indexedDB,encryptedCache:encryptedOptions("create")});
+ await seed(a);await a.synchronize();await add(a,movement("synthetic-restore-pending",1000));x.hook(async()=>{await add(a,movement("synthetic-restore-queued",2000))});x.drop();await a.synchronize();
+ const before=await a.view(asOf),password="synthetic queued bundle phrase";
+ const p=await a.prepareDeviceRecovery({password,expectedGeneration:before.generation,confirmation:"export-synthetic-device-recovery"});
+ const args={file:new File([p.text],p.id),password,expectedId:p.id,rehearsalPassword:"synthetic queued rehearsal phrase",confirmation:"restore-synthetic-rehearsal-only",asOf};
+ const r=await a.rehearseDeviceRecovery(args);
+ assert(r.receipt.pending&&r.receipt.queued);assert.deepEqual(r.review.snapshots.map(v=>[v.kind,v.balanceCRC]),[["confirmed",100000],["pending",99000],["queued",97000]]);
+ assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),2);
+});
