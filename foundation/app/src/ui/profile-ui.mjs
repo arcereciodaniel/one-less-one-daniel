@@ -136,10 +136,43 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    catch(err){if(/authorization|locked/i.test(err.message))lock();else notice.textContent="No se guardó: "+err.message}finally{busy=false;submit.disabled=false}
   };body.append(form);
   if(f.editable.length){const section=el("section",undefined,"card");section.append(el("h2","Editar movimientos registrados en Foundation"));
-   for(const m of f.editable.slice(0,100)){const line=el("div",undefined,"form-grid"),label=el("span",m.date+" · "+(m.description||m.type)),input=el("input"),save=el("button","Actualizar monto","btn secondary"),del=el("button","Eliminar","btn secondary"),msg=el("span","","muted");input.type="number";input.step="0.01";input.min="0.01";input.value=m.amount;input.setAttribute("aria-label","Monto "+m.id);line.append(label,input,save,del,msg);
-    const change=async remove=>{if(busy||closed)return;if(remove&&!document.defaultView.confirm("¿Eliminar este movimiento de Lab? Se conservará su registro de auditoría."))return;busy=true;save.disabled=del.disabled=true;try{await app.changeCashMovement({id:m.id,patch:remove?undefined:{amount:Number(input.value)},remove,confirmation:remove?"delete-ordinary-lab-movement":undefined,expectedGeneration:generation,asOf});await refresh()}catch(e){if(/authorization|locked/i.test(e.message))lock();else msg.textContent="No se guardó: "+e.message}finally{busy=false;save.disabled=del.disabled=false}};
-    save.onclick=()=>change(false);del.onclick=()=>change(true);section.append(line)}
+   for(const m of f.editable.slice(0,100)){
+    const line=el("div",undefined,"form-grid"),label=el("span",m.date+" · "+(m.description||m.type)),input=el("input"),save=el("button","Actualizar monto","btn secondary"),del=el("button","Eliminar","btn secondary"),msg=el("span","","muted");
+    input.type="number";input.step="0.01";input.min="0.01";input.value=m.amount;input.setAttribute("aria-label","Monto "+m.id);line.append(label,input,save,del,msg);
+    const details=el("details");details.append(el("summary","Editar detalles"));
+    const fields=el("div",undefined,"form-grid");details.append(fields);
+    function field(k,label,value,options){
+     const w=el("div",undefined,"field"),l=el("label",label),n=el(options?"select":"input");n.id="edit-"+m.id+"-"+k;l.htmlFor=n.id;
+     if(options)for(const c of options){const o=el("option",c.name);o.value=c.id;n.append(o)}else{n.type="text";n.maxLength=500}
+     n.value=value;w.append(l,n);fields.append(w);return n;
+    }
+    const cats=f.categories.filter(c=>c.type===m.type),description=field("description","Descripción",m.description),account=field("account","Cuenta",m.account),payment=field("paymentMethod","Medio de pago",m.paymentMethod),category=field("categoryId","Categoría",m.categoryId,cats);
+    const splitRows=el("div"),splitAdd=el("button","Agregar división","btn secondary"),saveDetails=el("button","Guardar cambios","btn secondary");
+    splitAdd.type=saveDetails.type="button";details.append(splitRows);
+    function addSplit(value={}){
+     if(splitRows.children.length>=20)return;
+     const row=el("div",undefined,"form-grid"),c=el("select"),a=el("input"),remove=el("button","Quitar","btn secondary");
+     c.setAttribute("aria-label","Categoría de división de "+m.id);a.setAttribute("aria-label","Monto de división de "+m.id);
+     for(const cat of cats){const o=el("option",cat.name);o.value=cat.id;c.append(o)}
+     if(value.categoryId)c.value=value.categoryId;a.type="number";a.min=".01";a.step=".01";a.value=value.amount??"";remove.type="button";remove.onclick=()=>row.remove();row.append(c,a,remove);splitRows.append(row);
+    }
+    for(const x of m.splits??[])addSplit(x);
+    if(m.type==="Gasto"){splitAdd.onclick=()=>addSplit();details.append(splitAdd)}
+    details.append(saveDetails);line.append(details);
+    const change=async(remove,full=false)=>{
+     if(busy||closed)return;
+     if(remove&&!document.defaultView.confirm("¿Eliminar este movimiento de Lab? Se conservará su registro de auditoría."))return;
+     let patch={amount:Number(input.value)};
+     if(full&&!remove){const splits=[...splitRows.children].map(r=>({categoryId:r.querySelector("select").value,amount:Number(r.querySelector("input").value)}));patch={...patch,description:description.value,account:account.value,paymentMethod:payment.value,categoryId:splits[0]?.categoryId??category.value,splits}}
+     busy=true;save.disabled=del.disabled=saveDetails.disabled=true;
+     try{await app.changeCashMovement({id:m.id,patch:remove?undefined:patch,remove,confirmation:remove?"delete-ordinary-lab-movement":undefined,expectedGeneration:generation,asOf});await refresh()}
+     catch(e){if(/authorization|locked/i.test(e.message))lock();else msg.textContent="No se guardó: "+e.message}
+     finally{busy=false;save.disabled=!!m.splits?.length;del.disabled=saveDetails.disabled=false}
+    };
+    save.disabled=!!m.splits?.length;save.onclick=()=>change(false);saveDetails.onclick=()=>change(false,true);del.onclick=()=>change(true);section.append(line);
+   }
    body.append(section)}
+
  }
  function renderBudgetOverview(model){
   if(!model?.selection)return;
