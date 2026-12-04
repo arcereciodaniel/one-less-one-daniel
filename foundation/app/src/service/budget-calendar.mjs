@@ -63,3 +63,20 @@ export function applyIncomeSchedule(l,c,rows){
   p.categoryBudgetSources={...p.categoryBudgetSources,[id]:"auto"};p.categoryBudgetScheduledDates={...p.categoryBudgetScheduledDates,[id]:r.dates};
  }
 }
+
+// Strict read-only financial-month horizon; never stretch the last registered
+// period to cover missing future assignments, and never change the paydays.
+export function remainingFinancialHorizon(l,asOf,pay){
+ check(dateOK(asOf)&&validPaydays(pay),"Calendar requires review");
+ const p=sorted(l),current=p.filter(x=>x.date<=asOf).at(-1);
+ check(current&&current.date===canonical(current.budgetMonth,current.fortnight,pay)&&asOf<nextMeta(current,pay).date,"Current financial period unavailable");
+ const selected=p.filter(x=>x.budgetMonth===current.budgetMonth&&x.fortnight>=current.fortnight);
+ check(selected.length===3-current.fortnight,"Remaining financial periods missing");
+ for(const row of selected){
+  check(row.date===canonical(row.budgetMonth,row.fortnight,pay)&&!row.periodKind&&row.endDate==null,"Noncanonical financial period");
+  const i=p.indexOf(row),next=nextMeta(row,pay);
+  check(!p[i+1]||p[i+1].date===next.date,"Calendar gap or irregular boundary");
+ }
+ const boundary=nextMeta(selected.at(-1),pay).date;
+ return {month:current.budgetMonth,horizon:new Date(Date.parse(boundary+"T00:00:00Z")-86400000).toISOString().slice(0,10),periods:selected};
+}
