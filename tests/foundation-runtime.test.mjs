@@ -181,3 +181,32 @@ test("F4.5: actual server logout prevents reuse, pending draft survives, other p
  assert.equal(receipt.verified,true);assert.equal(receipt.independent,false);assert.equal(receipt.restoreAllowed,false);
  assert.equal((await a.synchronize()).status,"synced");assert.equal(count(x.d),2);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
 });
+
+test("F5.3.5a: strict encrypted session locks on revocation, rotation and expiry; pending bytes survive reopen",async t=>{
+ const x=await setup(t),idb=new IDBFactory();let cookie=(await x.login("daniel")).cookie,now=1796300000;
+ const authorize=async()=>{const r=await x.call("/auth/session","GET",cookie,{"X-OLO-Session-Policy":"strict-encrypted-lab"});return r.ok?{...await r.json(),scopes:["lab"]}:null};
+ const fetcher=async(url,init)=>{const h=new Headers(init.headers);h.set("cookie",cookie);if(init.method==="PUT")h.set("origin",origin);return x.runtime.fetch(new Request(url,{method:init.method,headers:h,body:init.body}))};
+ const opts={origin,productionOrigin,profile:"daniel",scope:"lab",indexedDB:idb,authorize,fetcher,backup:S,sessionPolicy:"strict-encrypted-lab",sessionClock:()=>now};
+ const open=async mode=>{const app=await createLabApplication({...opts,encryptedCache:{mode,password:"synthetic strict device phrase",confirmation:"synthetic-lab-only"}});t.after(()=>app.lock());return app};
+ const a=await open("create");await a.seed({raw:JSON.stringify(profileFixture("daniel")),expectedGeneration:0,confirmation:"synthetic-lab-only"});
+ const before=await a.view(auditDate);assert(before.pending);
+ cookie=(await x.login("daniel")).cookie;await assert.rejects(a.view(auditDate),/Session changed/);await assert.rejects(a.view(auditDate),/locked/);
+ const b=await open("unlock");assert.deepEqual(await b.view(auditDate),before);
+ assert.equal((await x.call("/auth/logout","POST",cookie)).status,200);await assert.rejects(b.view(auditDate),/authorization/);
+ cookie=(await x.login("daniel")).cookie;await assert.rejects(b.view(auditDate),/locked/);
+ const c=await open("unlock");assert.deepEqual(await c.view(auditDate),before);
+ x.advance(28801);now+=28801;await assert.rejects(c.view(auditDate),/authorization/);await assert.rejects(c.view(auditDate),/locked/);
+ cookie=(await x.login("daniel")).cookie;const d=await open("unlock");assert.deepEqual(await d.view(auditDate),before);
+ assert.equal((await d.synchronize()).status,"synced");assert.equal(count(x.d),1);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
+});
+test("F5.3.5a: runtime authenticates receipt route and denies cross-profile or production access",async t=>{
+ const x=await setup(t),{cookie}=await x.login("daniel"),c=await x.open();
+ await stage(c,100,"synthetic-runtime-receipt-01");const pending=(await c.load()).pending,tr=x.transport(cookie);
+ assert.equal((await syncOnce({cache:c,transport:tr})).status,"synced");
+ assert.equal((await tr.receipt(pending)).status,"accepted");
+ const h={"X-OLO-Expected-Profile":"glory","X-OLO-Parent-Revision":"0","X-OLO-Operation-Id":pending.id,"X-OLO-SHA256":pending.digest};
+ assert.equal((await x.call("/api/v1/lab/ledger/receipt","GET",cookie,h)).status,403);
+ assert.equal((await x.call("/api/v1/production/ledger/receipt","GET",cookie,h)).status,404);
+ assert.equal((await x.call("/api/v1/lab/ledger/receipt","GET",cookie)).status,403);
+ assert.equal(count(x.d),1);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
+});
