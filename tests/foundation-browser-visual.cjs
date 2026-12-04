@@ -39,8 +39,17 @@ async function render(t,base,html,viewport){
    const meta=await page.evaluate(()=>({nav:[...document.querySelectorAll("#nav button[data-view]")].map(b=>[b.dataset.view,b.hidden]),last:document.querySelector("#nav").lastElementChild.id,active:document.querySelector(".view.active")?.id,header:document.querySelector("header").getBoundingClientRect().height}));
    assert.equal(meta.last,"manageModulesBtn");
    assert.equal(meta.active,"view-"+view);
-   const png=await page.screenshot({animations:"disabled",caret:"hide",timeout:10000});
-   screenshots.push({theme,view,meta,hash:sha(png)});
+   // Allow initial dashboard layout, deferred canvas draws and CSS transitions to settle.
+   // Require two consecutive identical captures within each context, not merely a delay.
+   await page.waitForTimeout(600);
+   let previous=null,stable=null;
+   for(let i=0;i<8;i++){
+    await page.waitForTimeout(150);
+    const hash=sha(await page.screenshot({animations:"disabled",caret:"hide",timeout:10000}));
+    if(hash===previous){stable=hash;break}previous=hash;
+   }
+   assert(stable,"Unstable screenshot: "+theme+"/"+view);
+   screenshots.push({theme,view,meta,hash:stable});
   }
  }
  assert.deepEqual(errors,[]);
