@@ -146,7 +146,13 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator("#modulesDialog [data-close]").click();
  assert.equal(await page.locator("#nav").evaluate(n=>n.lastElementChild.id),"manageModulesBtn");
  await page.locator('#nav [data-view="movements"]').click();await page.locator("#profileContent table").waitFor({state:"visible"});assert.match(await page.locator("#profileContent").innerText(),/Equivalente histórico CRC/);assert.equal(await page.locator("#profileContent tbody tr").count(),2);
- await page.locator('#nav [data-view="plan"]').click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Asignación registrada"));assert.equal(await page.locator("#profileContent tbody tr").count(),2);
+ await page.locator('#nav [data-view="plan"]').click();await page.getByRole("heading",{name:"Presupuesto por categoría"}).waitFor();
+ assert.equal(await page.locator("#plan-level").inputValue(),"month");
+ await page.locator("#plan-level").selectOption("period");await page.waitForFunction(()=>document.querySelector("#plan-interval")?.value==="p");
+ await page.getByText("Detalle de asignaciones registradas",{exact:true}).click();
+ assert.equal(await page.locator("#profileContent details table tbody tr").count(),2);
+ await page.locator('#nav [data-view="dashboard"]').click();await page.getByRole("heading",{name:"Presupuesto vs. real · 2026-12",exact:true}).waitFor();
+ await page.locator('#nav [data-view="plan"]').click();await page.getByRole("heading",{name:"Presupuesto por categoría"}).waitFor();assert.equal(await page.locator("#plan-level").inputValue(),"month");
  await page.locator('#nav [data-view="projects"]').click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Sin registros para mostrar"));
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).generation),1);
  await page.locator('#nav [data-view="movements"]').click();await page.locator("#cash-amount").fill("1000");await page.locator("#cash-description").fill("Synthetic UI expense");await page.getByRole("button",{name:"Guardar movimiento"}).click();
