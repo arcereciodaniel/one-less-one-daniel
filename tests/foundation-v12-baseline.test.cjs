@@ -21,7 +21,8 @@ test("F3 baseline: original source rebuilds exact production and Lab HTML and ma
 });
 test("F3 baseline: original isolated historical behavior checks",()=>{
  const files=["tests/v12-1-header-layout.test.cjs","tests/v12-0-debt-rates-safety.test.cjs","tests/financial-trust-v10-9.test.cjs"];
- const run=spawnSync(process.execPath,["--test",...files],{cwd:root,encoding:"utf8",timeout:120000,env:{...process.env,TZ:"UTC"}});
+ const env={...process.env,TZ:"UTC"};delete env.NODE_TEST_CONTEXT;
+ const run=spawnSync(process.execPath,["--test","--test-reporter=tap",...files],{cwd:root,encoding:"utf8",timeout:120000,env});
  assert.equal(run.error,undefined,run.error?.message);
  assert.equal(run.status,0,run.stdout+"\n"+run.stderr);
  assert.match(run.stdout,/# tests 15\b/);assert.match(run.stdout,/# pass 15\b/);
