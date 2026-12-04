@@ -152,10 +152,12 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator("#manageModulesBtn").click();await page.locator("#modulesDialog").waitFor({state:"visible"});await page.locator('[data-profile-module="capital"]').check();await page.waitForFunction(()=>!document.querySelector('#nav [data-view="capital"]').hidden);await page.locator("#modulesDialog [data-close]").click();
  await page.locator('#nav [data-view="capital"]').click();await page.locator("#capital-name").fill("Meta prueba");await page.locator("#capital-target").fill("10000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"capital")).capitalForm?.reserves.length===1);
+ await page.locator("#profileContent p").filter({hasText:"Meta prueba · CRC"}).waitFor({state:"visible"});
  await page.locator("#capital-kind").selectOption("reserveTransfer");await page.locator("#capital-amount").fill("1000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394400);
  await page.locator('#nav [data-view="projects"]').click();await page.locator("#capital-name").fill("Proyecto prueba");await page.locator("#capital-budget").fill("5000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"projects")).capitalForm?.projects.length===1);
+ await page.locator("#profileContent p").filter({hasText:"Proyecto prueba · CRC"}).waitFor({state:"visible"});
  await page.locator('#nav [data-view="movements"]').click();await page.getByText("Captura móvil · importar borrador",{exact:true}).click();
  await page.locator("#mobile-draft").fill(JSON.stringify({format:"olo-lab-cash-v1",profile:"daniel",scope:"lab",movement:{id:"synthetic-browser-mobile",date:"2026-12-03",type:"Gasto",amount:400,currency:"CRC",categoryId:"food",period:"p"}}));await page.getByRole("button",{name:"Revisar borrador"}).click();await page.getByRole("button",{name:"Confirmar registro"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394000);
