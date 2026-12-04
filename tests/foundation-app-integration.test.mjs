@@ -85,3 +85,29 @@ test("F3.5: conflicting device retains pending arithmetic and does not overwrite
  assert.equal((await x.a.synchronize()).status,"synced");assert.equal((await b.synchronize()).status,"conflict");
  const v=await b.view(asOf);assert(v.pending);assert.equal(v.financial.operatingBalance.evidenceCRC,95000);assert.equal(count(x.d),2);
 });
+
+test("F5.2.1: ordinary Lab cash edits and deletions preserve original record audit and historical exchange rate",async t=>{
+ const x=await setup(t);await seed(x.a);await x.a.synchronize();
+ const m={...movement("synthetic-edit-00001",10),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf};
+ await add(x.a,m);let v=await x.a.view(asOf,{},"movements");assert.equal(v.financial.operatingBalance.evidenceCRC,95000);assert.equal(v.cashForm.editable.length,1);
+ await x.a.changeCashMovement({id:m.id,patch:{amount:20},expectedGeneration:v.generation,asOf});
+ v=await x.a.view(asOf,{},"movements");assert.equal(v.financial.operatingBalance.evidenceCRC,90000);assert.equal(v.cashForm.editable[0].fxSell,500);
+ await assert.rejects(x.a.changeCashMovement({id:m.id,patch:{fxSell:900},expectedGeneration:v.generation,asOf}),/Only amount/);
+ await assert.rejects(x.a.changeCashMovement({id:m.id,remove:true,expectedGeneration:v.generation,asOf}),/confirmation/);
+ await x.a.changeCashMovement({id:m.id,remove:true,confirmation:"delete-ordinary-lab-movement",expectedGeneration:v.generation,asOf});
+ v=await x.a.view(asOf);assert.equal(v.financial.operatingBalance.evidenceCRC,100000);
+ await assert.rejects(add(x.a,m),/already recorded/);
+ const password="synthetic audit backup phrase",p=await x.a.prepareBackup({password,expectedGeneration:v.generation}),r=await backup.verifyFile({file:new File([p.text],p.id),password,profile:"daniel",scope:"lab",expectedId:p.id}),data=JSON.parse(r.raw);
+ assert.equal(data.movements.length,0);assert.equal(data.foundationCashAudit.length,2);assert.equal(data.foundationCashAudit[0].before.amount,10);assert.equal(data.foundationCashAudit[1].before.amount,20);
+ assert.equal(data.foundationCashAudit[1].after,null);assert.equal(data.movementSeq,1);assert.equal((await x.a.synchronize()).status,"synced");
+});
+test("F5.2.1: legacy, linked and reconciled movements cannot be edited; stale generation denied",async t=>{
+ const x=await setup(t),l=fixture(),m={...movement("synthetic-legacy-0001"),seq:1};l.movements=[m];l.movementSeq=1;
+ await seed(x.a,JSON.stringify(l));const v=await x.a.view(asOf,{},"movements");assert.equal(v.cashForm.editable.length,0);
+ await assert.rejects(x.a.changeCashMovement({id:m.id,patch:{amount:20},expectedGeneration:v.generation,asOf}),/specialized review/);
+ await add(x.a,movement("synthetic-new-000001"));await assert.rejects(x.a.changeCashMovement({id:"synthetic-new-000001",patch:{amount:20},expectedGeneration:v.generation,asOf}),/changed/);
+});
+test("F5.2.1: monthly chart shows planned versus audited actual and keeps cash flow distinct",async t=>{
+ const x=await setup(t);await seed(x.a);await add(x.a,movement());const v=await x.a.view(asOf);
+ assert.equal(v.dashboard.month,"2026-12");assert.deepEqual(v.dashboard.budget,[{name:"Food",plan:20000,actual:1000}]);assert.deepEqual(v.dashboard.flow,{income:0,outflow:1000});
+});

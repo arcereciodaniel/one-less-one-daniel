@@ -131,6 +131,13 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator('#nav [data-view="plan"]').click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Asignación registrada"));assert.equal(await page.locator("#profileContent tbody tr").count(),2);
  await page.locator('#nav [data-view="projects"]').click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Sin registros para mostrar"));
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).generation),1);
+ await page.locator('#nav [data-view="movements"]').click();await page.locator("#cash-amount").fill("1000");await page.locator("#cash-description").fill("Synthetic UI expense");await page.getByRole("button",{name:"Guardar movimiento"}).click();
+ await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Synthetic UI expense"));
+ await page.locator("#profileContent").getByRole("spinbutton",{name:/Monto /}).fill("2000");await page.getByRole("button",{name:"Actualizar monto"}).click();
+ await page.waitForFunction(()=>document.querySelector("#profileContent table").innerText.includes("2.000")||document.querySelector("#profileContent table").innerText.includes("2,000")||document.querySelector("#profileContent table").innerText.includes("2000"));
+ page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"Eliminar",exact:true}).click();await page.waitForFunction(()=>!document.querySelector("#profileContent").innerText.includes("Synthetic UI expense"));
+ await page.locator('#nav [data-view="dashboard"]').click();await page.getByText("Presupuesto vs. real · 2026-12",{exact:true}).waitFor();assert.match(await page.locator("#profileContent").innerText,/Flujo de movimientos/);
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),395000);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
  // Fresh shell for the other authenticated profile, same browser storage.

@@ -25,6 +25,43 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   if(!c)return "Moneda por revisar";
   return new Intl.NumberFormat("es-CR",{style:"currency",currency:c,maximumFractionDigits:2}).format(c==="USD"?v/snapshot.displayRate:v);
  }
+ function el(tag,label,cls){const n=document.createElement(tag);if(label!==undefined)n.textContent=label;if(cls)n.className=cls;return n}
+ function drawChart(title,rows,labels){
+  const section=el("section",undefined,"v7-card");section.append(el("h2",title));
+  const max=Math.max(1,...rows.flatMap(r=>r.values.filter(Number.isFinite).map(Math.abs)));
+  for(const row of rows){const group=el("div",undefined,"card");group.style.marginTop="8px";group.append(el("strong",row.name));
+   row.values.forEach((v,i)=>{const caption=el("div",labels[i]+": "+amount(v),"muted");group.append(caption);if(Number.isFinite(v)){const bar=el("div");bar.style.cssText="height:7px;border-radius:4px;background:currentColor;opacity:"+(i===0?".35":".85")+";width:"+Math.min(100,Math.abs(v)/max*100)+"%";group.append(bar)}});section.append(group)}
+  return section;
+ }
+ function renderCashForm(){
+  const f=snapshot.cashForm;if(!f)return;
+  const form=el("form",undefined,"card"),heading=el("h2","Nuevo movimiento"),grid=el("div",undefined,"form-grid");form.append(heading,grid);
+  const fields={};
+  function field(k,label,type,options){
+   const wrapper=el("div",undefined,"field"),l=el("label",label),input=el(options?"select":"input");input.name=k;input.id="cash-"+k;l.htmlFor=input.id;if(options){for(const [value,text] of options){const o=el("option",text);o.value=value;input.append(o)}}else input.type=type;
+   wrapper.append(l,input);grid.append(wrapper);fields[k]=input;return input;
+  }
+  field("type","Tipo","", [["Gasto","Gasto"],["Ingreso","Ingreso"]]);field("date","Fecha","date").value=asOf;
+  field("amount","Monto","number").step="0.01";fields.amount.min="0.01";fields.amount.required=true;
+  field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]]);field("categoryId","Categoría","",[]);field("period","Período","",f.periods.map(p=>[p.key,p.date+" · "+(p.budgetMonth||"")]));
+  field("description","Descripción","text").maxLength=500;
+  field("fxBuy","Compra histórica","number").step="0.01";field("fxSell","Venta histórica","number").step="0.01";field("fxDate","Fecha de tasa","date");
+  const fill=()=>{fields.categoryId.replaceChildren();for(const c of f.categories.filter(c=>c.type===fields.type.value)){const o=el("option",c.name);o.value=c.id;fields.categoryId.append(o)}};
+  const period=()=>{const p=f.periods.filter(p=>p.date<=fields.date.value).sort((a,b)=>b.date.localeCompare(a.date))[0];if(p)fields.period.value=p.key};
+  const fx=()=>{for(const k of ["fxBuy","fxSell","fxDate"]){fields[k].parentElement.hidden=fields.currency.value!=="USD";fields[k].required=fields.currency.value==="USD"}};
+  fill();period();fx();fields.type.onchange=fill;fields.date.onchange=period;fields.currency.onchange=fx;
+  const submit=el("button","Guardar movimiento","btn");submit.type="submit";const notice=el("p","","muted");notice.setAttribute("role","status");form.append(submit,notice);
+  const generation=snapshot.generation;let id=crypto.randomUUID();
+  form.onsubmit=async e=>{e.preventDefault();if(busy||closed)return;submit.disabled=true;busy=true;
+   try{const m={id,date:fields.date.value,type:fields.type.value,amount:Number(fields.amount.value),currency:fields.currency.value,categoryId:fields.categoryId.value,period:fields.period.value,description:fields.description.value};if(m.currency==="USD")Object.assign(m,{fxBuy:Number(fields.fxBuy.value),fxSell:Number(fields.fxSell.value),fxDate:fields.fxDate.value});await app.addCashMovement({movement:m,expectedGeneration:generation,asOf});await refresh()}
+   catch(err){if(/authorization|locked/i.test(err.message))lock();else notice.textContent="No se guardó: "+err.message}finally{busy=false;submit.disabled=false}
+  };body.append(form);
+  if(f.editable.length){const section=el("section",undefined,"card");section.append(el("h2","Editar movimientos registrados en Foundation"));
+   for(const m of f.editable.slice(0,100)){const line=el("div",undefined,"form-grid"),label=el("span",m.date+" · "+(m.description||m.type)),input=el("input"),save=el("button","Actualizar monto","btn secondary"),del=el("button","Eliminar","btn secondary"),msg=el("span","","muted");input.type="number";input.step="0.01";input.min="0.01";input.value=m.amount;input.setAttribute("aria-label","Monto "+m.id);line.append(label,input,save,del,msg);
+    const change=async remove=>{if(busy||closed)return;if(remove&&!document.defaultView.confirm("¿Eliminar este movimiento de Lab? Se conservará su registro de auditoría."))return;busy=true;save.disabled=del.disabled=true;try{await app.changeCashMovement({id:m.id,patch:remove?undefined:{amount:Number(input.value)},remove,confirmation:remove?"delete-ordinary-lab-movement":undefined,expectedGeneration:generation,asOf});await refresh()}catch(e){if(/authorization|locked/i.test(e.message))lock();else msg.textContent="No se guardó: "+e.message}finally{busy=false;save.disabled=del.disabled=false}};
+    save.onclick=()=>change(false);del.onclick=()=>change(true);section.append(line)}
+   body.append(section)}
+ }
  function render(){
   if(closed)return;
   const cfg=snapshot.configuration;
@@ -41,8 +78,14 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   body.replaceChildren();
   if(active==="dashboard"){
    body.append(card("Saldo operativo hoy",snapshot.financial?amount(snapshot.financial.operatingBalance.status==="review_required"?null:snapshot.financial.operatingBalance.evidenceCRC):"—"));
+   if(snapshot.dashboard){
+    const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
+    charts.append(drawChart("Presupuesto vs. real · "+d.month,d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
+    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);body.append(el("p",d.flowNote,"muted"));
+   }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
+   if(active==="movements")renderCashForm();
    const model=snapshot.moduleView,section=document.createElement("section");section.className="card table-card";
    const head=document.createElement("div");head.className="table-head";
    const h=document.createElement("strong");h.textContent=model.title+" · Consulta";head.append(h);
