@@ -1,0 +1,17 @@
+name: Foundation F1 isolated backup tests
+on:
+  push:
+    branches: ['foundation/**']
+    paths: ['src/foundation/**', 'tests/foundation-*.test.cjs', '.github/workflows/foundation.yml']
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/foundation-*.test.cjs
