@@ -226,3 +226,61 @@ test("F5.2.4: manual mobile draft requires same identity, explicit confirmation 
  const next=JSON.stringify({...draft,movement:movement("synthetic-mobile-draft-02",1000)});await assert.rejects(x.a.commitMobile({text:next,asOf,expectedGeneration:p.generation,confirmation:"confirm-lab-mobile-draft"}),/changed/);
  x.actor("glory");await assert.rejects(x.a.previewMobile({text:next,asOf}),/authorization/);
 });
+
+test("F5.2.5: both profiles independently conserve cross-module cash, debt, reserves, budget, project links and exact backup",async t=>{
+ const x=await setup(t);
+ for(const profile of ["daniel","glory"]){
+  x.actor(profile);const a=profile==="daniel"?x.a:await x.open({profile});
+  const l=fixture();l.categories.push({id:"income",name:"Income",type:"Ingreso"},{id:"debt",name:"Debt",type:"Pago deuda"});
+  await seed(a,JSON.stringify(l));await a.synchronize();
+  const call=async(method,command)=>a[method]({command,expectedGeneration:(await a.view(asOf)).generation,asOf});
+  await add(a,{...movement("synthetic-flow-income",20000),type:"Ingreso",categoryId:"income"});
+  const m={...movement("synthetic-flow-mobile",10),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf};
+  const text=JSON.stringify({format:"olo-lab-cash-v1",profile,scope:"lab",movement:m}),p=await a.previewMobile({text,asOf});
+  await a.commitMobile({text,expectedGeneration:p.generation,asOf,confirmation:"confirm-lab-mobile-draft"});
+  await call("specializedCommand",{kind:"createDebt",id:"synthetic-flow-debt",name:"Card",type:"Tarjeta",amount:50000});
+  await call("specializedCommand",{kind:"financedPurchase",id:"synthetic-flow-buy",debtId:"synthetic-flow-debt",amount:5000,categoryId:"food",period:"p",description:"Purchase"});
+  await call("specializedCommand",{kind:"debtPayment",id:"synthetic-flow-pay",debtId:"synthetic-flow-debt",amount:10000,principal:8000,categoryId:"debt",period:"p"});
+  await call("specializedCommand",{kind:"createCharge",id:"synthetic-flow-charge",person:"Test",description:"Refund",amount:4000,currency:"CRC"});
+  await call("specializedCommand",{kind:"collect",id:"synthetic-flow-collect",chargeId:"synthetic-flow-charge",amount:4000,period:"p",kindOfCash:"reimbursement"});
+  await call("capitalCommand",{kind:"createReserve",id:"synthetic-flow-reserve",name:"Goal",type:"goal",target:20000,budgetCategoryId:"food"});
+  await call("capitalCommand",{kind:"reserveTransfer",id:"synthetic-flow-deposit",reserveId:"synthetic-flow-reserve",type:"Aporte",amount:10000});
+  await call("capitalCommand",{kind:"reserveTransfer",id:"synthetic-flow-return",reserveId:"synthetic-flow-reserve",type:"Retiro a operación",amount:3000});
+  await call("capitalCommand",{kind:"createProject",id:"synthetic-flow-project",name:"Trip",budget:100,currency:"USD"});
+  await call("capitalCommand",{kind:"linkProject",id:"synthetic-flow-link",projectId:"synthetic-flow-project",movementId:m.id});
+  await call("budgetCommand",{kind:"assign",period:"p",categoryId:"food",amount:25000,currency:"CRC"});
+  const v=await a.view(asOf,{},"plan");
+  assert.equal(v.financial.operatingBalance.evidenceCRC,102000);
+  assert.equal(v.budgetForm.rows.find(r=>r.categoryId==="food").remainingCRC,5000);
+  assert.deepEqual(Object.fromEntries(v.financial.budget.actualCRC.map(r=>[r.categoryId,r.amountCRC])),{food:20000,debt:10000});
+  assert.equal((await a.view(asOf,{},"debts")).specializedForm.debts[0].remaining,47000);
+  assert.equal((await a.view(asOf,{},"shared")).specializedForm.charges[0].remaining,0);
+  assert.equal((await a.view(asOf,{},"capital")).capitalForm.reserves[0].balance,7000);
+  const prefs={modules:{projects:true}};
+  assert.equal((await a.view(asOf,prefs,"projects")).capitalForm.projects[0].links,1);
+  const password="synthetic cross module backup "+profile,b=await a.prepareBackup({password,expectedGeneration:v.generation});
+  const file=new File([b.text],b.id),rec=await a.verifyBackup({file,password,expectedId:b.id,expectedGeneration:v.generation});assert.equal(rec.verified,true);
+  const raw=(await backup.verifyFile({file,password,profile,scope:"lab",expectedId:b.id})).raw;
+  assert.equal(JSON.parse(raw).movements.length,5);assert.deepEqual(JSON.parse(raw).opaque,l.opaque);
+  assert.equal((await a.synchronize()).status,"synced");
+  const other=await x.open({profile,indexedDB:new IDBFactory()});assert.equal((await other.synchronize()).status,"synced");
+  const w=await other.view(asOf,{},"plan");assert.equal(w.financial.operatingBalance.evidenceCRC,102000);assert.deepEqual(w.financial.budget.actualCRC,v.financial.budget.actualCRC);
+  const o=await other.prepareBackup({password,expectedGeneration:w.generation});assert.equal((await backup.verifyFile({file:new File([o.text],o.id),password,profile,scope:"lab",expectedId:o.id})).raw,raw);
+ }
+ assert.equal(count(x.d),2);assert.equal(count(x.g),2);
+});
+test("F5.2.5: operation IDs cannot cross modules or be reused after ordinary deletion",async t=>{
+ const x=await setup(t);await seed(x.a);
+ const id="synthetic-cross-id-001",cmd=async(method,command)=>x.a[method]({command,expectedGeneration:(await x.a.view(asOf)).generation,asOf});
+ await add(x.a,movement(id,1000));await x.a.changeCashMovement({id,remove:true,confirmation:"delete-ordinary-lab-movement",expectedGeneration:(await x.a.view(asOf)).generation,asOf});
+ await assert.rejects(cmd("specializedCommand",{kind:"createDebt",id,name:"Card",type:"Tarjeta",amount:50000}),/duplicate/);
+ const r="synthetic-cross-id-002";await cmd("capitalCommand",{kind:"createReserve",id:r,name:"Goal",type:"goal",target:20000,budgetCategoryId:""});
+ await assert.rejects(add(x.a,movement(r)),/already recorded/);
+ await assert.rejects(cmd("budgetCommand",{kind:"createCategory",id:r,name:"New",type:"Gasto"}),/already exists/);
+ assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,100000);
+});
+test("F5.2.5: dashboard and plan both withhold USD estimate when explicit current rate missing",async t=>{
+ const x=await setup(t),l=fixture();delete l.settings.fxSell;l.periods[0].categoryBudgetCurrencies={food:"USD"};
+ await seed(x.a,JSON.stringify(l));const d=await x.a.view(asOf),p=await x.a.view(asOf,{},"plan");
+ assert.equal(d.dashboard.budget[0].plan,null);assert.equal(p.budgetForm.rows[0].planCRC,null);assert.equal(p.budgetForm.rows[0].remainingCRC,null);
+});

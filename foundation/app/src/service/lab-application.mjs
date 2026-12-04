@@ -46,11 +46,23 @@ function validateCash(ledger,m,asOf){
 function requireAudit(ledger,asOf){
  const a=auditFinancialLedger({ledger,asOf});check(a.operatingBalance.status!=="review_required"&&a.budget.status!=="review_required","Ledger requires review");
 }
+function usedOperationId(ledger,id){
+ const keys=["movements","categories","debts","reserves","reserveMovements","sharedCharges","sharedChargeGroups","receivableRecurring","projects","projectLinks","projectPlans","movementTemplates","reconciliations","foundationCashAudit","foundationBudgetAudit","foundationSpecializedAudit","foundationCapitalAudit"];
+ for(const k of keys){
+  const rows=ledger[k]??[];check(Array.isArray(rows),"Invalid operation index: "+k);
+  if(rows.some(r=>r?.id===id))return true;
+  if(k==="sharedCharges"&&rows.some(r=>Array.isArray(r?.payments)&&r.payments.some(p=>p?.id===id)))return true;
+ }
+ return false;
+}
 function dashboardReadModel(ledger,engine,audit,asOf){
  const month=asOf.slice(0,7),ps=ledger.periods.filter(p=>p.budgetMonth===month),keys=new Set(ps.map(p=>p.key||p.quarter+"-"+p.n));
  const categories=ledger.categories.filter(c=>["Gasto","Pago deuda"].includes(c.type));
  const actual=audit.budget.actualCRC;
- const rows=categories.map(c=>({name:c.name,plan:ps.reduce((sum,p)=>sum+engine.toCRC(p.categoryBudgets?.[c.id]||0,p.categoryBudgetCurrencies?.[c.id]||"CRC","pay",engine.currentRates()),0),actual:actual===null?null:actual.filter(x=>keys.has(x.period)&&x.categoryId===c.id).reduce((n,x)=>n+x.amountCRC,0)}));
+ const rows=categories.map(c=>{
+  const parts=ps.map(p=>Object.hasOwn(p.categoryBudgets||{},c.id)?explicitPlanCRC(ledger,Number(p.categoryBudgets[c.id]),p.categoryBudgetCurrencies?.[c.id]||"CRC",c.type):0);
+  return {name:c.name,plan:parts.some(v=>v===null)?null:parts.reduce((a,b)=>a+b,0),actual:actual===null||audit.budget.status==="review_required"?null:actual.filter(x=>keys.has(x.period)&&x.categoryId===c.id).reduce((n,x)=>n+x.amountCRC,0)};
+ });
  // Planned amounts are valued at current rates, never substituted for historical actuals.
  const monthly=ledger.movements.filter(m=>m.date?.startsWith(month)&&m.date<=asOf);
  const ordinary=monthly.filter(m=>["Ingreso","Gasto","Pago deuda"].includes(m.type)||(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso"));
@@ -139,7 +151,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(Object.keys(movement).every(k=>["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate"].includes(k)),"Specialized movement not supported");
   const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
   const ledger=parse(working(s));
-  check(!ledger.movements.some(m=>m.id===movement.id)&&!(ledger.foundationCashAudit||[]).some(a=>a.id===movement.id),"Movement ID already recorded");
+  check(!usedOperationId(ledger,movement.id),"Movement ID already recorded");
   validateCash(ledger,movement,asOf);
   const cats=ledger.categories.filter(c=>c.id===movement.categoryId&&c.type===movement.type&&c.active!==false);
   const periods=ledger.periods.filter(p=>(p.key||p.quarter+"-"+p.n)===movement.period);
@@ -204,7 +216,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   }else if(command.kind==="createCategory"){
    check(Object.keys(command).every(k=>["kind","id","name","type"].includes(k))&&typeof command.id==="string"&&/^[A-Za-z0-9_-]{16,80}$/.test(command.id)&&["Ingreso","Gasto"].includes(command.type),"Invalid category identity or type");
    const name=typeof command.name==="string"?command.name.trim():"";
-   check(name.length>0&&name.length<=100&&!ledger.categories.some(c=>c.id===command.id||String(c.name).trim().toLocaleLowerCase("es")===name.toLocaleLowerCase("es")),"Category name or ID already exists or invalid");
+   check(name.length>0&&name.length<=100&&!usedOperationId(ledger,command.id)&&!ledger.categories.some(c=>String(c.name).trim().toLocaleLowerCase("es")===name.toLocaleLowerCase("es")),"Category name or ID already exists or invalid");
    const c={id:command.id,name,type:command.type,active:true,budgetable:true,foundationCategory:true};
    if(c.type==="Ingreso")c.incomeConfig={projectAutomatically:false};
    ledger.categories.push(c);entry={kind:"createCategory",categoryId:c.id,at,before:null,after:c};
@@ -233,6 +245,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(working(s));requireAudit(ledger,asOf);
   const before=auditFinancialLedger({ledger,asOf}),at=clock();
   check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
+  check(!usedOperationId(ledger,command?.id)&&!(command?.kind==="collect"&&usedOperationId(ledger,"m-"+command.id)),"Invalid or duplicate operation ID");
   const delta=applySpecialized(ledger,command,asOf,at);
   requireAudit(ledger,asOf);const after=auditFinancialLedger({ledger,asOf});
   check(Number.isFinite(before.operatingBalance.evidenceCRC)&&Number.isFinite(after.operatingBalance.evidenceCRC)&&Math.abs(after.operatingBalance.evidenceCRC-before.operatingBalance.evidenceCRC-delta)<0.005,"Specialized cash delta mismatch");
@@ -245,6 +258,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(working(s));requireAudit(ledger,asOf);
   const before=auditFinancialLedger({ledger,asOf}),at=clock();
   check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
+  check(!usedOperationId(ledger,command?.id),"Invalid or duplicate operation ID");
   const delta=applyCapital(ledger,command,asOf,at,before.operatingBalance.evidenceCRC);
   requireAudit(ledger,asOf);const after=auditFinancialLedger({ledger,asOf});
   check(Number.isFinite(before.operatingBalance.evidenceCRC)&&Number.isFinite(after.operatingBalance.evidenceCRC)&&Math.abs(after.operatingBalance.evidenceCRC-before.operatingBalance.evidenceCRC-delta)<0.005,"Capital cash delta mismatch");
@@ -255,7 +269,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  async function previewMobile({text,asOf}={}){
   const s=await state();check(working(s)!==null,"Empty Lab ledger");
   const ledger=parse(working(s)),movement=mobileDraft(text,profile);validateCash(ledger,movement,asOf);requireAudit(ledger,asOf);
-  check(!ledger.movements.some(m=>m.id===movement.id)&&!(ledger.foundationCashAudit||[]).some(a=>a.id===movement.id),"Movement ID already recorded");
+  check(!usedOperationId(ledger,movement.id),"Movement ID already recorded");
   await authorized();return {profile,scope,generation:s.generation,movement,deltaCRC:recordedCRC(movement,movement.type==="Ingreso"?"receive":"pay").value*(movement.type==="Ingreso"?1:-1)};
  }
  async function commitMobile({text,expectedGeneration,asOf,confirmation}={}){

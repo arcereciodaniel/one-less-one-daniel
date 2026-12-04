@@ -172,3 +172,41 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  },{origin,date,ledger:fixture()});
  assert.deepEqual(result,{theme:"light",shared:true,projects:true,config:"15 y 30",balance:495000});
 });
+
+test("F5.2.5 Chromium: all eight shared Lab modules visible, operable and bounded on mobile in both themes and profiles",async t=>{
+ for(const profile of ["daniel","glory"]){
+ const context=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});t.after(()=>context.close());
+ const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ await context.route("**/*",async route=>{
+  const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
+  return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
+ });
+
+ const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));await page.goto(origin+shell);
+ for(const f of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+f});
+ await page.evaluate(async({origin,date,ledger,profile})=>{
+  const {createLabApplication}=await import("/foundation/app/src/service/lab-application.mjs"),{mountProfileUI}=await import("/foundation/app/src/ui/profile-ui.mjs"),{openProfilePreferences}=await import("/foundation/app/src/profile/ui-preferences.mjs");
+  const authorize=async()=>({profile,scopes:["lab"]}),app=await createLabApplication({origin,productionOrigin:"https://prod.invalid",scope:"lab",profile,authorize,backup:globalThis.OLOBackupStore});
+  ledger.categories.push({id:"debt",name:"Debt",type:"Pago deuda"});
+  await app.seed({raw:JSON.stringify(ledger),expectedGeneration:0,confirmation:"synthetic-lab-only"});
+  const prefs=await openProfilePreferences({profile,authorize});
+  await prefs.update({patch:{modules:{debts:true,shared:true,capital:true,projects:true,future:true}},expectedGeneration:0});prefs.close();
+  window.ui=await mountProfileUI({document,app,profile,authorize,asOf:date});window.app=app;
+ },{origin,date,ledger:fixture(),profile});
+ for(const theme of ["light","dark"]){
+  await page.locator('[data-theme-choice="'+theme+'"]').click();await page.waitForFunction(t=>document.documentElement.dataset.theme===t,theme);
+  for(const [view,title] of [["dashboard","Inicio"],["plan","Presupuesto"],["movements","Movimientos"],["debts","Deudas"],["shared","Cobros"],["capital","Metas"],["projects","Proyectos"],["future","Futuro"]]){
+   await page.locator('#nav [data-view="'+view+'"]').click();
+   await page.waitForFunction(title=>document.querySelector("#profileTitle").textContent===title,title);
+   const geometry=await page.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,body:document.querySelector("#profileContent").getBoundingClientRect().width,form:[...document.querySelectorAll("#profileContent form")].length}));
+   assert(geometry.scroll<=geometry.width+1,profile+"/"+theme+"/"+view+" page overflow "+JSON.stringify(geometry));
+   assert(geometry.body<=geometry.width,profile+"/"+view+" content overflow");
+   if(view!=="dashboard")assert(geometry.form>=1,profile+"/"+view+" missing form");
+  }
+ }
+ assert.deepEqual(errors,[]);
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).generation),1);
+ await context.close();
+ }
+});
