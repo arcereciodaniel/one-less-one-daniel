@@ -34,7 +34,7 @@ export function resolveProfilePreferences({context,ledger,preferences={}}={}){
   if(isObject(x)&&Number.isInteger(x.first)&&Number.isInteger(x.second)&&x.first>=1&&x.first<=27&&x.second>x.first&&x.second<=31)payDays={first:x.first,second:x.second};
   else issues.push("pay_days_requires_review");
  }
- const displayCurrency=settings.displayCurrency===undefined?"CRC":settings.displayCurrency;
+ const displayCurrency=preferences.displayCurrency!==undefined?preferences.displayCurrency:settings.displayCurrency===undefined?"CRC":settings.displayCurrency;
  if(!["CRC","USD"].includes(displayCurrency))issues.push("display_currency_requires_review");
  const theme=preferences.theme===undefined?"light":preferences.theme;
  if(!["light","dark"].includes(theme))issues.push("theme_requires_review");

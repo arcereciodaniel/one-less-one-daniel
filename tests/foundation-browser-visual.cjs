@@ -75,7 +75,7 @@ for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{wid
 }
 test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
- const allowed=new Set(["/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set(["/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
   if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Isolated financial rehearsal</title>"});
@@ -98,4 +98,48 @@ test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encryp
   return {before:before.financial.operatingBalance.evidenceCRC,after:v.financial.operatingBalance.evidenceCRC,pending:v.pending,verified:receipt.verified,independent:receipt.independent,restoreAllowed:receipt.restoreAllowed};
  },{ledger:fixture(),origin,date});
  assert.deepEqual(result,{before:395000,after:393000,pending:true,verified:true,independent:false,restoreAllowed:false});
+});
+
+test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only financial view and session lock",async t=>{
+ const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});t.after(()=>context.close());
+ const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ await context.route("**/*",async route=>{
+  const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
+  return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
+ });
+ const page=await context.newPage();await page.goto(origin+shell);
+ for(const f of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+f});
+ await page.evaluate(async({origin,date,ledger})=>{
+  const {createLabApplication}=await import("/foundation/app/src/service/lab-application.mjs"),{mountProfileUI}=await import("/foundation/app/src/ui/profile-ui.mjs");
+  window.actor="daniel";const authorize=async()=>({profile:window.actor,scopes:["lab"]});
+  window.mount=async(profile,seed)=>{
+   const app=await createLabApplication({origin,productionOrigin:"https://prod.invalid",scope:"lab",profile,authorize,backup:globalThis.OLOBackupStore});
+   if(seed){const data=structuredClone(ledger);if(profile==="glory"){data.settings.payDays={first:15,second:30};data.periods[0].opening=200000}await app.seed({raw:JSON.stringify(data),expectedGeneration:0,confirmation:"synthetic-lab-only"})}
+   window.app=app;window.ui=await mountProfileUI({document,app,profile,authorize,asOf:date});
+  };await window.mount("daniel",true);
+ },{origin,date,ledger:fixture()});
+ assert.match(await page.locator("#profileContent").innerText(),/395/);
+ assert.equal(await page.locator('#nav [data-view="shared"]').isVisible(),true);
+ await page.locator('[data-theme-choice="dark"]').click();await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+ await page.locator('[data-display-currency="USD"]').click();await page.waitForFunction(()=>document.querySelector('[data-display-currency="USD"]').classList.contains("active"));
+ await page.locator("#manageModulesBtn").click();await page.locator("#modulesDialog").waitFor({state:"visible"});
+ await page.locator('[data-profile-module="projects"]').check();await page.waitForFunction(()=>!document.querySelector('#nav [data-view="projects"]').hidden);
+ await page.locator("#modulesDialog [data-close]").click();
+ assert.equal(await page.locator("#nav").evaluate(n=>n.lastElementChild.id),"manageModulesBtn");
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).generation),1);
+ await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
+ assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
+ // Fresh shell for the other authenticated profile, same browser storage.
+ await page.reload();
+ for(const f of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+f});
+ const result=await page.evaluate(async({origin,date,ledger})=>{
+  const {createLabApplication}=await import("/foundation/app/src/service/lab-application.mjs"),{mountProfileUI}=await import("/foundation/app/src/ui/profile-ui.mjs");
+  const authorize=async()=>({profile:"glory",scopes:["lab"]}),app=await createLabApplication({origin,productionOrigin:"https://prod.invalid",scope:"lab",profile:"glory",authorize,backup:globalThis.OLOBackupStore});
+  ledger.settings.payDays={first:15,second:30};ledger.periods[0].opening=200000;
+  await app.seed({raw:JSON.stringify(ledger),expectedGeneration:0,confirmation:"synthetic-lab-only"});
+  window.ui=await mountProfileUI({document,app,profile:"glory",authorize,asOf:date});
+  return {theme:document.documentElement.dataset.theme,shared:document.querySelector('#nav [data-view="shared"]').hidden,projects:document.querySelector('#nav [data-view="projects"]').hidden,config:document.querySelector("#profilePaydays").textContent,balance:(await app.view(date)).financial.operatingBalance.evidenceCRC};
+ },{origin,date,ledger:fixture()});
+ assert.deepEqual(result,{theme:"light",shared:true,projects:true,config:"15 y 30",balance:495000});
 });

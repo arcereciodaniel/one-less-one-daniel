@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>One Less One — Lab</title><link rel="stylesheet" href="../styles/app.css"></head><body><div id="olo-profile-lab" class="app">
+<header>
+  <div class="topbar">
+    <div class="brand" aria-label="One Less One, by rastro.">
+      <div class="r8-brand-lockup"><span class="r8-wordmark">One Less One</span><span class="r8-byline">by <strong>rastro.</strong></span></div>
+      <small class="brand-version">v12.1.3</small>
+    </div>
+    <nav id="nav">
+      <button data-view="dashboard" class="active"><span class="nav-icon" aria-hidden="true">⌂</span><span>Inicio</span></button>
+      <button data-view="plan"><span class="nav-icon" aria-hidden="true">◔</span><span>Presupuesto</span></button>
+      <button data-view="movements"><span class="nav-icon" aria-hidden="true">≡</span><span>Movimientos</span></button>
+      <button data-view="debts" data-optional-module="debts"><span class="nav-icon" aria-hidden="true">▭</span><span>Deudas</span></button>
+      <button data-view="shared" data-optional-module="shared"><span class="nav-icon" aria-hidden="true">◷</span><span>Cobros <span class="one-beta-tag">BETA</span></span></button>
+      <button data-view="capital" data-optional-module="capital"><span class="nav-icon" aria-hidden="true">◎</span><span>Metas <span class="one-beta-tag">BETA</span></span></button>
+      <button data-view="projects" data-optional-module="projects"><span class="nav-icon" aria-hidden="true">◫</span><span>Proyectos <span class="one-beta-tag">BETA</span></span></button>
+      <button data-view="future" data-optional-module="future"><span class="nav-icon" aria-hidden="true">↗</span><span>Futuro <span class="one-beta-tag">BETA</span></span></button>
+      <button type="button" id="manageModulesBtn" class="one-add-module-button" title="Agregar o quitar herramientas" aria-label="Agregar o quitar herramientas" aria-haspopup="dialog" aria-controls="modulesDialog" aria-expanded="false">+</button>
+    </nav>
+    <div class="header-actions one-utility-bar" role="group" aria-label="Apariencia, moneda y configuración">
+      <div class="one-utility-preferences">
+        <div class="ui-switch" role="group" aria-label="Tema">
+          <button type="button" data-theme-choice="light" title="Tema claro" aria-label="Tema claro">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          </button>
+          <button type="button" data-theme-choice="dark" title="Tema oscuro" aria-label="Tema oscuro">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.4 15.1A9 9 0 0 1 8.9 3.6a9 9 0 1 0 11.5 11.5Z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="one-utility-money">
+        <div class="currency-switch" role="group" aria-label="Moneda de visualización">
+          <button type="button" data-display-currency="CRC" class="active">CRC</button>
+          <button type="button" data-display-currency="USD">USD</button>
+        </div>
+      </div>
+      <button id="oneSettingsBtn" class="one-minimal-settings-btn" type="button" title="Configuración" aria-label="Abrir configuración" aria-haspopup="dialog" aria-controls="oneSettingsDialog">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.83l.06.06-2.9 2.9-.06-.06a1.65 1.65 0 0 0-1.83-.33 1.65 1.65 0 0 0-1 1.5V21h-4v-.1a1.65 1.65 0 0 0-1-1.5 1.65 1.65 0 0 0-1.83.33l-.06.06-2.9-2.9.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.5-1H3v-4h.1a1.65 1.65 0 0 0 1.5-1 1.65 1.65 0 0 0-.33-1.83l-.06-.06 2.9-2.9.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.5V3h4v.1a1.65 1.65 0 0 0 1 1.5 1.65 1.65 0 0 0 1.83-.33l.06-.06 2.9 2.9-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.5 1h.1v4h-.1a1.65 1.65 0 0 0-1.5 1Z"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+<main><section class="view active"><div class="v7-page-head"><div><h1 id="profileTitle">Inicio</h1><p class="sub" id="profileStatus" role="status">Lab</p></div></div><div id="profileContent" class="grid"></div></section></main>
+<dialog id="oneSettingsDialog"><div class="dialog-body"><h2>Configuración</h2><p>Perfil: <strong id="profileIdentity"></strong></p><p>Días de pago: <strong id="profilePaydays"></strong></p><p>Moneda: <strong id="profileCurrency"></strong></p><p class="muted">Calendario financiero de solo lectura en Lab.</p><div class="dialog-actions"><button class="btn secondary" data-close>Cerrar</button></div></div></dialog>
+<dialog id="modulesDialog"><div class="dialog-body"><h2>Herramientas</h2><label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input style="width:auto" type="checkbox" data-profile-module="debts">Deudas</label><label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input style="width:auto" type="checkbox" data-profile-module="shared">Cobros</label><label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input style="width:auto" type="checkbox" data-profile-module="capital">Metas</label><label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input style="width:auto" type="checkbox" data-profile-module="projects">Proyectos</label><label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input style="width:auto" type="checkbox" data-profile-module="future">Futuro</label><p class="muted">La visibilidad no activa funcionalidades aún no integradas.</p><div class="dialog-actions"><button class="btn secondary" data-close>Cerrar</button></div></div></dialog></div></body></html>
