@@ -1,0 +1,9 @@
+# F1.5 — Backup automation core
+
+A caller invokes run() for the active profile and environment, with a read-only ledger snapshot, an unlocked recovery passphrase, durable immutable journal and backup store. One UTC daily slot per profile/environment; weekly/monthly retention reuses daily snapshots rather than creating duplicates. Missing days are not fabricated. A new update attempt requires a unique operation ID and current ledger. Update snapshots are protected by kind, and a changed ledger blocks reuse. No result grants permission to update or restore.
+
+Journal creation must be atomic and durable; reads return exact encrypted bytes or null. Competing calls use the winning immutable encrypted record. Retry after interruption reuses the same bytes, even if the ledger has since changed (daily snapshot only). All copies are read back, authenticated and compared to original snapshot before returning success. On corrupted stored file, fail closed; never overwrite or delete. Journal and storage adapters must be distinct objects; this does not establish physical independence. Receipt reports independent:false until real independent provider verification exists. No password, raw financial JSON or secret in persistent journal.
+
+The core does not start background tasks, register timers, install browser service workers, acquire a production transaction lock, or connect D1/external storage. In-memory journal tests model atomicity; actual durable journal adapter, off-device provider, credentials and key availability, scheduler lifecycle, quota and browser tests remain integration gates. A pre-update snapshot check is not atomic with a release: actual migration needs a locked revision and verified independent backup. Do not deploy or authorize updates using this alone.
+
+Decisions: UTC daily slots, retry immutable snapshot, explicit operation IDs for pre-update, no historical backfill or automatic pruning. No real data used.
