@@ -83,7 +83,7 @@ export function specializedModel(l,asOf,module){
  return {period:periods[0]?key(periods[0]):null,categories,
   debts:module==="debts"?l.debts.filter(d=>d.foundationDebt===true).map(d=>({id:d.id,name:d.name,type:d.type,currency:d.foundationCurrency??"CRC",remaining:debtState(l,d,asOf),terms:structuredClone(d.foundationTerms??{}),payments:debtState(l,d,asOf)===null?null:debtPaymentSummary(l,d,asOf),statement:structuredClone(d.foundationStatements?.at(-1)??null),active:d.status!=="archived"})):[],
   groups:module==="shared"?(l.sharedChargeGroups||[]).filter(g=>g.foundationGroup===true).map(g=>{const members=charges(l).filter(c=>c.groupId===g.id),balances=members.map(c=>chargeState(l,c,asOf));return {id:g.id,name:g.name,currency:g.splitFare.currency,total:g.splitFare.totalAmount,self:g.splitFare.selfAmount,members:members.length,remaining:balances.some(n=>n===null)||members.length!==g.foundationMemberCount?null:balances.reduce((a,b)=>a+units(b),0)/100}}):[],
-  charges:module==="shared"?charges(l).filter(c=>c.foundationCharge===true).map(c=>({id:c.id,person:c.person,description:c.description,currency:c.currency,groupId:c.groupId||"",remaining:chargeState(l,c,asOf)})):[]};
+  charges:module==="shared"?charges(l).filter(c=>c.foundationCharge===true).map(c=>({id:c.id,person:c.person,description:c.description,currency:c.currency,groupId:c.groupId||"",remaining:chargeState(l,c,asOf),amount:c.amount,dueDate:c.dueDate??"",status:c.status,payments:(c.payments??[]).map(p=>({id:p.id,date:p.date,amount:p.amount,cashFlowKind:p.cashFlowKind}))})):[]};
 }
 function uniqueId(l,id){
  return idOK(id)&&![...l.movements,...l.debts,...charges(l),...charges(l).flatMap(c=>Array.isArray(c.payments)?c.payments:[]),...(l.foundationSpecializedAudit||[])].some(r=>r.id===id||r.id==="m-"+id);
@@ -102,9 +102,9 @@ function append(l,m,at,asOf){
 }
 export function applySpecialized(l,command,asOf,at){
  check(command&&typeof command==="object"&&!Array.isArray(command)&&dateOK(asOf)&&uniqueId(l,command.id),"Invalid or duplicate operation ID");
- const c=command,allowed={createDebt:["name","type","amount","currency","minimum","installment","limit","annualRate","dueDay"],updateDebtTerms:["debtId","minimum","installment","limit","annualRate","dueDay"],recordDebtStatement:["debtId","amount","reference","confirmation"],debtPayment:["debtId","amount","principal","interest","fees","period","categoryId","fxBuy","fxSell","fxDate"],financedPurchase:["debtId","amount","period","categoryId","description","fxBuy","fxSell","fxDate"],createGroup:["name","amount","currency","selfAmount","participants"],createCharge:["person","description","amount","currency"],collect:["chargeId","amount","period","categoryId","kindOfCash","fxBuy","fxSell","fxDate"]}[c.kind];
+ const c=command,allowed={createDebt:["name","type","amount","currency","minimum","installment","limit","annualRate","dueDay"],updateDebtTerms:["debtId","minimum","installment","limit","annualRate","dueDay"],recordDebtStatement:["debtId","amount","reference","confirmation"],debtPayment:["debtId","amount","principal","interest","fees","period","categoryId","fxBuy","fxSell","fxDate"],financedPurchase:["debtId","amount","period","categoryId","description","fxBuy","fxSell","fxDate"],createGroup:["name","amount","currency","selfAmount","participants"],createCharge:["person","description","amount","currency","dueDate"],updateCharge:["chargeId","person","description","dueDate"],collect:["chargeId","amount","period","categoryId","kindOfCash","fxBuy","fxSell","fxDate"]}[c.kind];
  check(allowed&&Object.keys(c).every(k=>["kind","id",...allowed].includes(k)),"Unsupported operation fields");
- check(c.kind==="updateDebtTerms"||cents(c.amount)&&(["createDebt","recordDebtStatement"].includes(c.kind)||c.amount>0),"Invalid amount");
+ check(["updateDebtTerms","updateCharge"].includes(c.kind)||cents(c.amount)&&(["createDebt","recordDebtStatement"].includes(c.kind)||c.amount>0),"Invalid amount");
  let delta=0,record;
  if(c.kind==="createDebt"){
   check(label(c.name)&&["Tarjeta","Préstamo"].includes(c.type)&&!l.debts.some(d=>String(d.name).trim().toLocaleLowerCase("es")===c.name.trim().toLocaleLowerCase("es")),"Invalid or duplicate debt");
@@ -150,10 +150,18 @@ export function applySpecialized(l,command,asOf,at){
   record={id:c.id,name:c.name.trim(),person:"",notes:"",status:"active",createdAt:at,foundationGroup:true,foundationMemberCount:members.length,splitFare:{totalAmount:c.amount,currency:c.currency,selfAmount:c.selfAmount,mode:"manual",date:asOf}};
   l.sharedChargeGroups.push(record);l.sharedCharges.push(...members);
  }else if(c.kind==="createCharge"){
-  check(label(c.person)&&label(c.description)&&["CRC","USD"].includes(c.currency),"Invalid charge");
+  check(label(c.person)&&label(c.description)&&["CRC","USD"].includes(c.currency)&&(c.dueDate===undefined||c.dueDate===""||dateOK(c.dueDate)&&c.dueDate>=asOf),"Invalid charge");
   if(l.sharedCharges===undefined)l.sharedCharges=[];check(Array.isArray(l.sharedCharges),"Invalid charge collection");
-  record={id:c.id,person:c.person.trim(),description:c.description.trim(),date:asOf,amount:c.amount,currency:c.currency,kind:"Cobro individual",status:"pending",paidAt:"",payments:[],foundationCharge:true};
+  record={id:c.id,person:c.person.trim(),description:c.description.trim(),date:asOf,amount:c.amount,currency:c.currency,kind:"Cobro individual",status:"pending",paidAt:"",payments:[],foundationCharge:true,...(c.dueDate?{dueDate:c.dueDate}:{})};
   l.sharedCharges.push(record);
+ }else if(c.kind==="updateCharge"){
+  const list=charges(l).filter(r=>r.id===c.chargeId),charge=list[0],remaining=charge&&chargeState(l,charge,asOf);
+  check(list.length===1&&remaining!==null&&remaining>0,"Charge requires review or is settled");
+  const before=structuredClone(charge),patch={};
+  for(const k of ["person","description"]){if(c[k]!==undefined){check(label(c[k])&&!charge.groupId&&!charge.payments.length,"Only unpaid individual charge identity can be edited");patch[k]=c[k].trim()}}
+  if(c.dueDate!==undefined){check(c.dueDate===""||dateOK(c.dueDate)&&c.dueDate>=charge.date,"Invalid due date");patch.dueDate=c.dueDate}
+  check(Object.keys(patch).length>0,"No charge changes supplied");Object.assign(charge,patch);
+  check(chargeState(l,charge,asOf)===remaining,"Charge balance changed");record={chargeId:charge.id,before,after:structuredClone(charge)};
  }else{
   const list=charges(l).filter(r=>r.id===c.chargeId),charge=list[0],remaining=charge&&chargeState(l,charge,asOf);
   check(list.length===1&&remaining!==null&&c.amount<=remaining,"Charge requires review or payment exceeds outstanding");
