@@ -283,6 +283,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const before=auditFinancialLedger({ledger,asOf}),at=clock();
   check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
   check(!usedOperationId(ledger,command?.id)&&!(command?.kind==="collect"&&usedOperationId(ledger,"m-"+command.id)),"Invalid or duplicate operation ID");
+  if(command?.kind==="createGroup"&&Array.isArray(command.participants)&&command.participants.length<=20)check(command.participants.every((_,i)=>!usedOperationId(ledger,command.id+"-"+(i+1))),"Duplicate group participant ID");
   const delta=applySpecialized(ledger,command,asOf,at);
   requireAudit(ledger,asOf);const after=auditFinancialLedger({ledger,asOf});
   check(Number.isFinite(before.operatingBalance.evidenceCRC)&&Number.isFinite(after.operatingBalance.evidenceCRC)&&Math.abs(after.operatingBalance.evidenceCRC-before.operatingBalance.evidenceCRC-delta)<0.005,"Specialized cash delta mismatch");

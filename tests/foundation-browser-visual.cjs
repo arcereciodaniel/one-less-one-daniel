@@ -103,7 +103,7 @@ test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encryp
 test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only financial view and session lock",async t=>{
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
@@ -159,6 +159,10 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator('#nav [data-view="movements"]').click();await page.getByText("Captura móvil · importar borrador",{exact:true}).click();
  await page.locator("#mobile-draft").fill(JSON.stringify({format:"olo-lab-cash-v1",profile:"daniel",scope:"lab",movement:{id:"synthetic-browser-mobile",date:"2026-12-03",type:"Gasto",amount:400,currency:"CRC",categoryId:"food",period:"p"}}));await page.getByRole("button",{name:"Revisar borrador"}).click();await page.getByRole("button",{name:"Confirmar registro"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394000);
+ await page.locator('#nav [data-view="shared"]').click();await page.locator("#special-kind").selectOption("createGroup");await page.locator("#special-name").fill("Grupo prueba");await page.locator("#special-amount").fill("3000");await page.locator("#special-selfAmount").fill("1000");
+ await page.getByRole("textbox",{name:"Persona del grupo"}).nth(0).fill("Persona A");await page.getByRole("textbox",{name:"Persona del grupo"}).nth(1).fill("Persona B");await page.getByRole("spinbutton",{name:"Parte del participante"}).nth(0).fill("1000");await page.getByRole("spinbutton",{name:"Parte del participante"}).nth(1).fill("1000");await page.getByRole("button",{name:"Guardar operación"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"shared")).specializedForm.groups[0]?.remaining===2000);
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),394000);
  await page.locator('#nav [data-view="plan"]').click();
  await page.getByText("Períodos e ingresos programados",{exact:true}).click();
  const next=await page.evaluate(async()=> (await window.app.view("2026-12-03",{},"plan")).budgetForm.calendar.next);
@@ -183,7 +187,7 @@ test("F5.2.5 Chromium: all eight shared Lab modules visible, operable and bounde
  for(const profile of ["daniel","glory"]){
  const context=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});

@@ -346,3 +346,31 @@ test("F5.2.6b: irregular calendar, past dates, existing manual allocation and mi
  const c={kind:"scheduleIncome",categoryId:"salary",amount:100,currency:"CRC",start:asOf,end:asOf,frequency:"once"};
  await assert.rejects(a.previewIncome({command:c,asOf}),/Future schedule/);assert.equal((await a.view(asOf)).generation,v.generation);
 });
+
+test("F5.2.6c: USD debt retains native principal, purchase and payment use distinct historical exchange rates",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"debt",name:"Debt",type:"Pago deuda"});await seed(x.a,JSON.stringify(l));const a=x.a,cmd=async command=>a.specializedCommand({command,expectedGeneration:(await a.view(asOf)).generation,asOf}),id="synthetic-usd-card-01";
+ await cmd({kind:"createDebt",id,name:"USD card",type:"Tarjeta",amount:100,currency:"USD"});
+ const buy={kind:"financedPurchase",id:"synthetic-usd-buy-01",debtId:id,amount:20,period:"p",categoryId:"food",description:"Purchase",fxBuy:480,fxSell:500,fxDate:asOf};
+ await cmd(buy);let v=await a.view(asOf,{},"debts");assert.equal(v.specializedForm.debts[0].remaining,120);assert.equal(v.specializedForm.debts[0].currency,"USD");assert.equal(v.financial.operatingBalance.evidenceCRC,100000);
+ const pay={kind:"debtPayment",id:"synthetic-usd-pay-01",debtId:id,amount:30,principal:25,period:"p",categoryId:"debt"};
+ await assert.rejects(cmd(pay),/historical debt FX/);await cmd({...pay,fxBuy:490,fxSell:520,fxDate:asOf});
+ v=await a.view(asOf,{},"debts");assert.equal(v.specializedForm.debts[0].remaining,95);assert.equal(v.financial.operatingBalance.evidenceCRC,84400);
+ assert.deepEqual(Object.fromEntries(v.financial.budget.actualCRC.map(r=>[r.categoryId,r.amountCRC])),{food:10000,debt:15600});
+ assert.equal(v.financial.debt.status,"review_required");assert.equal((await a.synchronize()).status,"synced");
+ const other=await x.open({indexedDB:new IDBFactory()});await other.synchronize();assert.equal((await other.view(asOf,{},"debts")).specializedForm.debts[0].remaining,95);
+});
+test("F5.2.6c: group shares conserve total and own portion; only actual collection changes cash",async t=>{
+ const x=await setup(t);await seed(x.a);const a=x.a,cmd=async command=>a.specializedCommand({command,expectedGeneration:(await a.view(asOf)).generation,asOf});
+ const group={kind:"createGroup",id:"synthetic-group-0001",name:"Trip",amount:100,currency:"USD",selfAmount:25,participants:[{person:"A",amount:25},{person:"B",amount:50}]};
+ await assert.rejects(cmd({...group,selfAmount:24}),/shares must equal/);await cmd(group);
+ let v=await a.view(asOf,{},"shared");assert.equal(v.financial.operatingBalance.evidenceCRC,100000);assert.equal(v.specializedForm.groups[0].remaining,75);assert.equal(v.specializedForm.charges.length,2);
+ await cmd({kind:"collect",id:"synthetic-group-pay-01",chargeId:group.id+"-1",amount:25,period:"p",kindOfCash:"reimbursement",fxBuy:480,fxSell:500,fxDate:asOf});
+ v=await a.view(asOf,{},"shared");assert.equal(v.specializedForm.groups[0].remaining,50);assert.equal(v.financial.operatingBalance.evidenceCRC,112000);assert.deepEqual(v.financial.budget.actualCRC,[]);
+ await assert.rejects(cmd(group),/duplicate/);assert.equal((await a.synchronize()).status,"synced");
+});
+test("F5.2.6c: derived group IDs cannot collide with existing operations, duplicate participant names rejected",async t=>{
+ const x=await setup(t);await seed(x.a);const a=x.a,id="synthetic-group-0002",cmd=async command=>a.specializedCommand({command,expectedGeneration:(await a.view(asOf)).generation,asOf});
+ const group={kind:"createGroup",id,name:"Group",amount:100,currency:"CRC",selfAmount:0,participants:[{person:"A",amount:50},{person:"a",amount:50}]};
+ await assert.rejects(cmd(group),/Duplicate participant/);await add(a,movement(id+"-1",1000));
+ const gen=(await a.view(asOf)).generation;await assert.rejects(cmd({...group,participants:[{person:"A",amount:50},{person:"B",amount:50}]}),/Duplicate group participant ID/);assert.equal((await a.view(asOf)).generation,gen);
+});

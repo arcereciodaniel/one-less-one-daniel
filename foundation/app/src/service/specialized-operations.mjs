@@ -10,10 +10,11 @@ const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFin
 const key=p=>p.key||p.quarter+"-"+p.n;
 const charges=l=>l.sharedCharges||[];
 function debtState(l,d,asOf){
- if(d.foundationDebt!==true||d.usd!==0||!cents(d.crc)||!dateOK(d.openingDate)||d.openingDate>asOf||d.balanceAdjustments?.length)return null;
- let n=units(d.crc);
+ const currency=d.foundationCurrency??"CRC";
+ if(d.foundationDebt!==true||!["CRC","USD"].includes(currency)||!cents(d.crc)||!cents(d.usd)||(currency==="CRC"?d.usd!==0:d.crc!==0)||!dateOK(d.openingDate)||d.openingDate>asOf||d.balanceAdjustments?.length)return null;
+ let n=units(currency==="CRC"?d.crc:d.usd);
  for(const m of l.movements.filter(m=>m.debtId===d.id||m.financedDebtId===d.id||(!m.debtId&&m.type==="Pago deuda"&&m.debt===d.name))){
-  if(m.foundationSpecialized!==true||m.currency!=="CRC"||!cents(m.amount)||!dateOK(m.date)||m.date<d.openingDate||m.date>asOf)return null;
+  if(m.foundationSpecialized!==true||m.currency!==currency||recordedCRC(m,"pay").value===null||!cents(m.amount)||!dateOK(m.date)||m.date<d.openingDate||m.date>asOf)return null;
   if(m.type==="Gasto"&&m.financedDebtId===d.id&&!m.debtId&&d.type==="Tarjeta")n+=units(m.amount);
   else if(m.type==="Pago deuda"&&m.debtId===d.id&&!m.financedDebtId&&cents(m.principalAmount)&&m.principalAmount<=m.amount)n-=units(m.principalAmount);
   else return null;
@@ -43,8 +44,9 @@ export function specializedModel(l,asOf,module){
  const periods=l.periods.filter(p=>dateOK(p.date)&&p.date<=asOf).sort((a,b)=>b.date.localeCompare(a.date));
  const categories=l.categories.filter(c=>["Gasto","Ingreso","Pago deuda"].includes(c.type)&&c.active!==false).map(c=>({id:c.id,name:c.name,type:c.type}));
  return {period:periods[0]?key(periods[0]):null,categories,
-  debts:module==="debts"?l.debts.filter(d=>d.foundationDebt===true).map(d=>({id:d.id,name:d.name,type:d.type,remaining:debtState(l,d,asOf),active:d.status!=="archived"})):[],
-  charges:module==="shared"?charges(l).filter(c=>c.foundationCharge===true).map(c=>({id:c.id,person:c.person,description:c.description,currency:c.currency,remaining:chargeState(l,c,asOf)})):[]};
+  debts:module==="debts"?l.debts.filter(d=>d.foundationDebt===true).map(d=>({id:d.id,name:d.name,type:d.type,currency:d.foundationCurrency??"CRC",remaining:debtState(l,d,asOf),active:d.status!=="archived"})):[],
+  groups:module==="shared"?(l.sharedChargeGroups||[]).filter(g=>g.foundationGroup===true).map(g=>{const members=charges(l).filter(c=>c.groupId===g.id),balances=members.map(c=>chargeState(l,c,asOf));return {id:g.id,name:g.name,currency:g.splitFare.currency,total:g.splitFare.totalAmount,self:g.splitFare.selfAmount,members:members.length,remaining:balances.some(n=>n===null)||members.length!==g.foundationMemberCount?null:balances.reduce((a,b)=>a+units(b),0)/100}}):[],
+  charges:module==="shared"?charges(l).filter(c=>c.foundationCharge===true).map(c=>({id:c.id,person:c.person,description:c.description,currency:c.currency,groupId:c.groupId||"",remaining:chargeState(l,c,asOf)})):[]};
 }
 function uniqueId(l,id){
  return idOK(id)&&![...l.movements,...l.debts,...charges(l),...charges(l).flatMap(c=>Array.isArray(c.payments)?c.payments:[]),...(l.foundationSpecializedAudit||[])].some(r=>r.id===id||r.id==="m-"+id);
@@ -63,21 +65,38 @@ function append(l,m,at,asOf){
 }
 export function applySpecialized(l,command,asOf,at){
  check(command&&typeof command==="object"&&!Array.isArray(command)&&dateOK(asOf)&&uniqueId(l,command.id),"Invalid or duplicate operation ID");
- const c=command,allowed={createDebt:["name","type","amount"],debtPayment:["debtId","amount","principal","period","categoryId"],financedPurchase:["debtId","amount","period","categoryId","description"],createCharge:["person","description","amount","currency"],collect:["chargeId","amount","period","categoryId","kindOfCash","fxBuy","fxSell","fxDate"]}[c.kind];
+ const c=command,allowed={createDebt:["name","type","amount","currency"],debtPayment:["debtId","amount","principal","period","categoryId","fxBuy","fxSell","fxDate"],financedPurchase:["debtId","amount","period","categoryId","description","fxBuy","fxSell","fxDate"],createGroup:["name","amount","currency","selfAmount","participants"],createCharge:["person","description","amount","currency"],collect:["chargeId","amount","period","categoryId","kindOfCash","fxBuy","fxSell","fxDate"]}[c.kind];
  check(allowed&&Object.keys(c).every(k=>["kind","id",...allowed].includes(k)),"Unsupported operation fields");
  check(cents(c.amount)&&(c.kind==="createDebt"||c.amount>0),"Invalid amount");
  let delta=0,record;
  if(c.kind==="createDebt"){
   check(label(c.name)&&["Tarjeta","Préstamo"].includes(c.type)&&!l.debts.some(d=>String(d.name).trim().toLocaleLowerCase("es")===c.name.trim().toLocaleLowerCase("es")),"Invalid or duplicate debt");
-  record={id:c.id,name:c.name.trim(),type:c.type,crc:c.amount,usd:0,status:"active",openingDate:asOf,foundationDebt:true};
+  const currency=c.currency??"CRC";check(["CRC","USD"].includes(currency),"Invalid debt currency");
+  record={id:c.id,name:c.name.trim(),type:c.type,crc:currency==="CRC"?c.amount:0,usd:currency==="USD"?c.amount:0,status:"active",openingDate:asOf,foundationDebt:true,foundationCurrency:currency};
   l.debts.push(record);check(debtState(l,record,asOf)===c.amount,"Debt requires review");
  }else if(c.kind==="debtPayment"||c.kind==="financedPurchase"){
   const ds=l.debts.filter(d=>d.id===c.debtId),d=ds[0],balance=d&&debtState(l,d,asOf);
-  check(ds.length===1&&balance!==null&&d.status!=="archived","Only new verified-record CRC debt supported");
+  check(ds.length===1&&balance!==null&&d.status!=="archived","Only new verified-record single-currency debt supported");
   const pay=c.kind==="debtPayment";
   check(pay?cents(c.principal)&&c.principal<=c.amount&&c.principal<=balance:d.type==="Tarjeta"&&label(c.description),"Invalid principal or financed purchase");
-  record=append(l,{id:c.id,period:c.period,categoryId:c.categoryId,type:pay?"Pago deuda":"Gasto",currency:"CRC",amount:c.amount,description:pay?"Pago · "+d.name:c.description.trim(),debtId:pay?d.id:"",debt:pay?d.name:"",financedDebtId:pay?"":d.id,...(pay?{principalAmount:c.principal}:{})},at,asOf);
-  check(debtState(l,d,asOf)===(units(balance)+(pay?-units(c.principal):units(c.amount)))/100,"Debt arithmetic mismatch");delta=pay?-c.amount:0;
+  const currency=d.foundationCurrency??"CRC",fx=currency==="USD"?{fxBuy:c.fxBuy,fxSell:c.fxSell,fxDate:c.fxDate}:{};
+  if(currency==="USD")check(typeof c.fxBuy==="number"&&typeof c.fxSell==="number"&&c.fxBuy>0&&c.fxSell>=c.fxBuy&&recordedCRC({amount:c.amount,currency,date:asOf,...fx},"pay").value!==null,"Explicit historical debt FX required");
+  record=append(l,{id:c.id,period:c.period,categoryId:c.categoryId,type:pay?"Pago deuda":"Gasto",currency,...fx,amount:c.amount,description:pay?"Pago · "+d.name:c.description.trim(),debtId:pay?d.id:"",debt:pay?d.name:"",financedDebtId:pay?"":d.id,...(pay?{principalAmount:c.principal}:{})},at,asOf);
+  check(debtState(l,d,asOf)===(units(balance)+(pay?-units(c.principal):units(c.amount)))/100,"Debt arithmetic mismatch");delta=pay?-recordedCRC(record,"pay").value:0;
+ }else if(c.kind==="createGroup"){
+  check(label(c.name)&&["CRC","USD"].includes(c.currency)&&cents(c.selfAmount)&&Array.isArray(c.participants)&&c.participants.length>=2&&c.participants.length<=20&&c.id.length<=75,"Invalid group");
+  const names=new Set();let sum=units(c.selfAmount);
+  const members=c.participants.map((p,i)=>{
+   check(p&&typeof p==="object"&&!Array.isArray(p)&&Object.keys(p).every(k=>["person","amount"].includes(k))&&label(p.person)&&cents(p.amount)&&p.amount>0,"Invalid participant");
+   const person=p.person.trim(),normalized=person.toLocaleLowerCase("es");check(!names.has(normalized),"Duplicate participant");names.add(normalized);
+   sum+=units(p.amount);check(Number.isSafeInteger(sum),"Group amount exceeds limit");
+   return {id:c.id+"-"+(i+1),groupId:c.id,person,description:c.name.trim(),date:asOf,amount:p.amount,currency:c.currency,kind:"Compra compartida",status:"pending",paidAt:"",payments:[],foundationCharge:true};
+  });
+  check(sum===units(c.amount),"Group shares must equal total including own share");
+  if(l.sharedChargeGroups===undefined)l.sharedChargeGroups=[];if(l.sharedCharges===undefined)l.sharedCharges=[];
+  check(Array.isArray(l.sharedChargeGroups)&&Array.isArray(l.sharedCharges),"Invalid group collection");
+  record={id:c.id,name:c.name.trim(),person:"",notes:"",status:"active",createdAt:at,foundationGroup:true,foundationMemberCount:members.length,splitFare:{totalAmount:c.amount,currency:c.currency,selfAmount:c.selfAmount,mode:"manual",date:asOf}};
+  l.sharedChargeGroups.push(record);l.sharedCharges.push(...members);
  }else if(c.kind==="createCharge"){
   check(label(c.person)&&label(c.description)&&["CRC","USD"].includes(c.currency),"Invalid charge");
   if(l.sharedCharges===undefined)l.sharedCharges=[];check(Array.isArray(l.sharedCharges),"Invalid charge collection");
