@@ -19,8 +19,8 @@ export function createTransport({origin,profile,scope,fetcher=fetch}){
  const u=new URL(origin);
  assert(u.protocol==="https:"&&u.origin===origin&&["daniel","glory"].includes(profile)&&["lab","production"].includes(scope),"Invalid transport identity");
  const url=origin+"/api/v1/"+scope+"/ledger";
- async function call(method,headers={},body){
-  let r;try{r=await fetcher(url,{method,headers:{"X-OLO-Expected-Profile":profile,...headers},body,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)})}catch{fail("connection")}
+ async function call(method,headers={},body,suffix=""){
+  let r;try{r=await fetcher(url+suffix,{method,headers:{"X-OLO-Expected-Profile":profile,...headers},body,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)})}catch{fail("connection")}
   if(r.status===401||r.status===403)fail("authorization");
   if(r.status===409)fail("conflict");
   if(r.status===507||r.status===413)fail("capacity");
@@ -47,7 +47,15 @@ export function createTransport({origin,profile,scope,fetcher=fetch}){
   if(result?.operationId!==p.id||result.revision!==p.parent+1||result.digest!==p.digest||typeof result.replayed!=="boolean")fail("integrity");
   return {operationId:p.id,revision:result.revision,sha256:result.digest};
  }
- return Object.freeze({profile,scope,pull,push});
+ async function receipt(p){
+  if(scope!=="lab")fail("authorization");
+  if(!validId(p.id)||!validRevision(p.parent)||p.parent>=Number.MAX_SAFE_INTEGER||!validDigest(p.digest)||typeof p.raw!=="string"||enc.encode(p.raw).length>MAX||await hash(p.raw)!==p.digest)fail("integrity");
+  const r=await call("GET",{"X-OLO-Parent-Revision":String(p.parent),"X-OLO-Operation-Id":p.id,"X-OLO-SHA256":p.digest},undefined,"/receipt");
+  if(!r)fail("invalid_response");
+  let e;try{e=JSON.parse(await boundedText(r,4096))}catch{fail("invalid_response")}
+  verifyReceipt(p,e);return e;
+ }
+ return Object.freeze({profile,scope,pull,push,receipt});
 }
 function samePending(a,b){return !!a&&!!b&&a.id===b.id&&a.parent===b.parent&&a.digest===b.digest&&a.raw===b.raw}
 export async function syncOnce({cache,transport}){
@@ -139,5 +147,36 @@ export async function inspectSyncConflict({cache,transport}={}){
   // Array order may be financially meaningful, even with identical records.
   const order=compareValue([...b.keys()],[...l.keys()],[...r.keys()]);
   return {...info,status:"review_required",workingMatchesRemote:working===remote.raw,fields,movements,movementOrder:order};
+ }catch(e){return {status:e instanceof SyncError?e.code:"local_error"}}
+}
+
+function verifyReceipt(p,e){
+ if(!e||e.operationId!==p.id||e.parent!==p.parent||e.digest!==p.digest||!validRevision(e.headRevision)||e.headRevision<p.parent)fail("integrity");
+ if(e.status==="accepted"&&e.revision===p.parent+1&&e.headRevision>=e.revision)return;
+ if(e.status==="superseded"&&e.occupiedRevision===p.parent+1&&e.headRevision>=e.occupiedRevision&&validDigest(e.occupiedDigest))return;
+ if(e.status==="unresolved"&&e.headRevision===p.parent)return;
+ fail("integrity");
+}
+// Explicit receipt recovery; never pushes data. Revalidate identity and local
+// generation after the network read. Queued drafts are promoted only on an
+// accepted receipt; superseded claims with a queue stay intact.
+export async function recoverPendingReceipt({cache,transport,authorize}={}){
+ try{
+  const s=await cache.load();
+  if(s.scope!=="lab"||s.profile!==transport.profile||s.scope!==transport.scope||typeof authorize!=="function")fail("identity");
+  if(!s.pending?.inFlight)return {status:"no_claim"};
+  await authorize();
+  const e=await transport.receipt(s.pending);verifyReceipt(s.pending,e);
+  await authorize();
+  const latest=await cache.load();
+  if(latest.generation!==s.generation||!samePending(latest.pending,s.pending)||!latest.pending.inFlight||latest.profile!==s.profile||latest.scope!==s.scope)fail("local_changed");
+  if(e.status==="unresolved")return {status:"unresolved"};
+  if(e.status==="accepted"){
+   const saved=await cache.acknowledge({operationId:e.operationId,revision:e.revision,sha256:e.digest,expectedGeneration:s.generation});
+   return {status:"accepted",revision:saved.revision,pending:!!saved.pending};
+  }
+  if(latest.queued)return {status:"queued_review_required"};
+  await cache.releaseSuperseded({evidence:e,expectedGeneration:s.generation});
+  return {status:"superseded",pending:true,reviewRequired:true};
  }catch(e){return {status:e instanceof SyncError?e.code:"local_error"}}
 }
