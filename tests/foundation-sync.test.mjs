@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {IDBFactory} from "fake-indexeddb";
 import {openLocalLedger} from "../src/foundation/local/ledger-cache.mjs";
-import {createTransport,syncOnce} from "../src/foundation/local/sync-engine.mjs";
+import {createTransport,syncOnce,inspectSyncConflict} from "../src/foundation/local/sync-engine.mjs";
 import {createLedgerApi} from "../src/foundation/d1/ledger-api.mjs";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
@@ -77,4 +77,43 @@ test("sync: production write and cross-environment transport are refused locally
  let calls=0;const tr={profile:"daniel",scope:"production",push:async()=>{calls++}};
  assert.equal((await syncOnce({cache:p,transport:tr})).status,"authorization");
  assert.equal((await syncOnce({cache:x.c,transport:tr})).status,"identity");assert.equal(calls,0);
+});
+
+test("F5.3.4a: encrypted conflict review identifies independent and divergent changes without mutating either device",async t=>{
+ const x=await setup(t),other=await x.open({indexedDB:new IDBFactory(),encrypted:{confirmation:"synthetic-lab-only",mode:"create",password:"synthetic-conflict-passphrase"}});
+ await stage(x.c,2);await sync(x);await syncOnce({cache:other,transport:x.transport});
+ const base=JSON.parse(raw(2)),local=structuredClone(base),remote=structuredClone(base);
+ local.movements[0].amount=300;remote.movements[0].amount=400;
+ local.movements.push({id:"local-new",amount:150});remote.movements.push({id:"remote-new",amount:200});
+ local.opaque="local-only";remote.debts.push({id:"remote-debt",amount:500});
+ await x.c.stage({raw:JSON.stringify(remote),operationId:op(10),expectedGeneration:(await x.c.load()).generation});await sync(x);
+ await other.stage({raw:JSON.stringify(local),operationId:op(11),expectedGeneration:(await other.load()).generation});
+ assert.equal((await syncOnce({cache:other,transport:x.transport})).status,"conflict");
+ const before=await other.load(),serverBefore=await x.transport.pull();
+ const report=await inspectSyncConflict({cache:other,transport:x.transport});
+ assert.equal(report.status,"review_required");assert.equal(report.mergeAllowed,false);assert.equal(report.baseRevision,1);assert.equal(report.remoteRevision,2);
+ assert.deepEqual(report.movements,[{id:"local-new",status:"local_only",local:"added",remote:"unchanged"},{id:"m0",status:"divergent",local:"modified",remote:"modified"},{id:"remote-new",status:"remote_only",local:"unchanged",remote:"added"}]);
+ assert.deepEqual(report.fields,[{field:"debts",status:"remote_only"},{field:"opaque",status:"local_only"}]);
+ assert.deepEqual(await other.load(),before);assert.deepEqual(await x.transport.pull(),serverBefore);
+});
+test("F5.3.4a: initial competing seed has no common base and review never acknowledges it",async t=>{
+ const x=await setup(t),other=await x.open({indexedDB:new IDBFactory()});
+ await stage(x.c,1);await sync(x);await stage(other,1,op(20));await syncOnce({cache:other,transport:x.transport});
+ const before=await other.load(),r=await inspectSyncConflict({cache:other,transport:x.transport});
+ assert.equal(r.status,"no_common_base");assert.equal(r.workingMatchesRemote,true);assert.equal(r.mergeAllowed,false);assert.deepEqual(await other.load(),before);
+});
+test("F5.3.4a: stale local review or invalid server digest is withheld",async t=>{
+ const x=await setup(t);await stage(x.c,1);const state=await x.c.load();
+ const bad={...x.transport,pull:async()=>({revision:1,raw:raw(2),sha256:"0".repeat(64)})};
+ assert.deepEqual(await inspectSyncConflict({cache:x.c,transport:bad}),{status:"integrity"});assert.deepEqual(await x.c.load(),state);
+ const changing={...x.transport,pull:async()=>{await stage(x.c,2);return null}};
+ assert.deepEqual(await inspectSyncConflict({cache:x.c,transport:changing}),{status:"local_changed"});assert.equal((await x.c.load()).pending.raw,raw(2));
+});
+test("F5.3.4a: duplicate movement IDs block record-level diagnosis",async t=>{
+ const x=await setup(t),other=await x.open({indexedDB:new IDBFactory()});
+ await stage(x.c,1);await sync(x);await syncOnce({cache:other,transport:x.transport});
+ const data=JSON.parse(raw(1));data.movements.push({...data.movements[0]});
+ await x.c.stage({raw:JSON.stringify(data),operationId:op(21),expectedGeneration:(await x.c.load()).generation});await sync(x);await stage(other,2);
+ const before=await other.load(),r=await inspectSyncConflict({cache:other,transport:x.transport});
+ assert.equal(r.status,"unreliable_movement_identity");assert.equal(r.movements,undefined);assert.equal(r.mergeAllowed,false);assert.deepEqual(await other.load(),before);
 });
