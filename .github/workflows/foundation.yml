@@ -2,7 +2,7 @@ name: Foundation isolated regression tests
 on:
   push:
     branches: ['foundation/**']
-    paths: ['src/foundation/**', 'foundation/**', 'tests/foundation-*.test.cjs', 'tests/foundation-*.test.mjs', 'tests/foundation-browser-visual.cjs', 'tests/fixtures/foundation-f3-5/**', '.github/workflows/foundation.yml']
+    paths: ['src/foundation/**', 'foundation/**', 'tests/foundation-*.test.cjs', 'tests/foundation-*.test.mjs', 'tests/foundation-browser-visual.cjs', 'tests/fixtures/foundation-f3-5/**', 'scripts/check-foundation-release.mjs', '.github/workflows/foundation.yml']
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-save --no-package-lock --ignore-scripts fake-indexeddb@6.2.4 jsdom@26.1.0
+      - run: node scripts/check-foundation-release.mjs --assert-blocked
       - run: node --test tests/foundation-*.test.cjs tests/foundation-*.test.mjs
   browser:
     runs-on: ubuntu-24.04
