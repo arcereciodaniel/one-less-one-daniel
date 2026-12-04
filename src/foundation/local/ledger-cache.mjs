@@ -158,5 +158,16 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
    return {...s,confirmed:remote.raw,digest:remote.sha256,revision:remote.revision,pending:{id:operationId,parent:remote.revision,raw,digest:proposedDigest,inFlight:false},queued:null,reconciliationArchive,generation:next(s)};
   });
  }
- return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,stageReconciliation,close});
+ // The verified immutable slot is occupied by another operation. Preserve
+ // the original bytes and ID; do not clear a queued cumulative draft.
+ async function releaseSuperseded({evidence,expectedGeneration}={}){
+  ensure(encryptedStore&&scope==="lab","Encrypted Lab recovery required");
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);
+   const p=s.pending;
+   ensure(p?.inFlight&&!s.queued&&evidence?.status==="superseded"&&evidence.operationId===p.id&&evidence.parent===p.parent&&evidence.digest===p.digest&&evidence.occupiedRevision===p.parent+1&&validRevision(evidence.headRevision)&&evidence.headRevision>=evidence.occupiedRevision&&typeof evidence.occupiedDigest==="string"&&/^[a-f0-9]{64}$/.test(evidence.occupiedDigest),"Superseded receipt mismatch or queued draft");
+   return {...s,pending:{...p,inFlight:false},generation:next(s)};
+  });
+ }
+ return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,stageReconciliation,releaseSuperseded,close});
 }
