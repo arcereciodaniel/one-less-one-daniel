@@ -75,7 +75,7 @@ for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{wid
 }
 test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
- const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/service/capital-operations.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
   if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Isolated financial rehearsal</title>"});
@@ -103,7 +103,7 @@ test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encryp
 test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only financial view and session lock",async t=>{
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
@@ -147,6 +147,16 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"shared")).specializedForm.charges.length===1);
  await page.locator("#special-kind").selectOption("collect");await page.locator("#special-amount").fill("400");await page.getByRole("button",{name:"Guardar operación"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===395400);
+ await page.locator("#manageModulesBtn").click();await page.locator("#modulesDialog").waitFor({state:"visible"});await page.locator('[data-profile-module="capital"]').check();await page.waitForFunction(()=>!document.querySelector('#nav [data-view="capital"]').hidden);await page.locator("#modulesDialog [data-close]").click();
+ await page.locator('#nav [data-view="capital"]').click();await page.locator("#capital-name").fill("Meta prueba");await page.locator("#capital-target").fill("10000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"capital")).capitalForm.reserves.length===1);
+ await page.locator("#capital-kind").selectOption("reserveTransfer");await page.locator("#capital-amount").fill("1000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394400);
+ await page.locator('#nav [data-view="projects"]').click();await page.locator("#capital-name").fill("Proyecto prueba");await page.locator("#capital-budget").fill("5000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"projects")).capitalForm.projects.length===1);
+ await page.locator('#nav [data-view="movements"]').click();await page.getByText("Captura móvil · importar borrador",{exact:true}).click();
+ await page.locator("#mobile-draft").fill(JSON.stringify({format:"olo-lab-cash-v1",profile:"daniel",scope:"lab",movement:{id:"synthetic-browser-mobile",date:"2026-12-03",type:"Gasto",amount:400,currency:"CRC",categoryId:"food",period:"p"}}));await page.getByRole("button",{name:"Revisar borrador"}).click();await page.getByRole("button",{name:"Confirmar registro"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394000);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
  // Fresh shell for the other authenticated profile, same browser storage.

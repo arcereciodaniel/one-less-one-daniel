@@ -189,3 +189,40 @@ test("F5.2.3: explicit income collection distinct from reimbursement; stale gene
  await x.a.specializedCommand({command:pay,expectedGeneration:(await x.a.view(asOf)).generation,asOf});
  const d=await x.a.view(asOf);assert.equal(d.dashboard.flow.income,1000);assert.equal(d.dashboard.reimbursements,0);assert.equal(d.financial.operatingBalance.evidenceCRC,101000);
 });
+
+test("F5.2.4: reserve transfer conserves cash plus reserve; no duplicated expense",async t=>{
+ const x=await setup(t);await seed(x.a);const cmd=async command=>x.a.capitalCommand({command,expectedGeneration:(await x.a.view(asOf)).generation,asOf}),id="synthetic-reserve-01";
+ await cmd({kind:"createReserve",id,name:"Goal",type:"goal",target:20000,budgetCategoryId:"food"});
+ await cmd({kind:"reserveTransfer",id:"synthetic-transfer-01",reserveId:id,type:"Aporte",amount:10000});
+ let v=await x.a.view(asOf,{},"capital");assert.equal(v.financial.operatingBalance.evidenceCRC,90000);assert.equal(v.capitalForm.reserves[0].balance,10000);assert.equal(v.financial.budget.actualCRC[0].amountCRC,10000);
+ await assert.rejects(cmd({kind:"reserveTransfer",id:"synthetic-transfer-over",reserveId:id,type:"Retiro a operación",amount:11000}),/Insufficient/);
+ await cmd({kind:"reserveTransfer",id:"synthetic-transfer-02",reserveId:id,type:"Retiro a operación",amount:3000});
+ v=await x.a.view(asOf,{},"capital");assert.equal(v.financial.operatingBalance.evidenceCRC,93000);assert.equal(v.capitalForm.reserves[0].balance,7000);assert.equal(v.financial.budget.actualCRC[0].amountCRC,10000);
+ assert.equal((await x.a.synchronize()).status,"synced");
+ const b=await x.open({indexedDB:new IDBFactory()});await b.synchronize();assert.equal((await b.view(asOf,{},"capital")).capitalForm.reserves[0].balance,7000);
+});
+test("F5.2.4: project association cannot duplicate cash or link expense twice",async t=>{
+ const x=await setup(t);await seed(x.a);const m=movement("synthetic-project-expense",2000);await add(x.a,m);
+ const cmd=async command=>x.a.capitalCommand({command,expectedGeneration:(await x.a.view(asOf)).generation,asOf}),id="synthetic-project-001";
+ await cmd({kind:"createProject",id,name:"Trip",budget:300,currency:"USD"});
+ await cmd({kind:"linkProject",id:"synthetic-project-link",projectId:id,movementId:m.id});
+ const v=await x.a.view(asOf,{},"projects");assert.equal(v.financial.operatingBalance.evidenceCRC,98000);assert.equal(v.capitalForm.projects[0].links,1);assert.equal(v.financial.budget.actualCRC[0].amountCRC,2000);
+ await assert.rejects(cmd({kind:"linkProject",id:"synthetic-project-link2",projectId:id,movementId:m.id}),/already linked/);
+ await assert.rejects(x.a.changeCashMovement({id:m.id,remove:true,confirmation:"delete-ordinary-lab-movement",expectedGeneration:v.generation,asOf}),/specialized review/);
+});
+test("F5.2.4: hypothetical cash scenario is pure, never written or synchronized",async t=>{
+ const x=await setup(t);await seed(x.a);const v=await x.a.view(asOf),r=await x.a.simulateCash({asOf,income:20000,expense:30000});
+ assert.deepEqual(r,{asOf,generation:v.generation,baseCRC:100000,incomeCRC:20000,expenseCRC:30000,scenarioCRC:90000,persisted:false});
+ assert.equal((await x.a.view(asOf)).generation,v.generation);assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,100000);
+ await assert.rejects(x.a.simulateCash({asOf,income:-1,expense:0}),/Invalid scenario/);
+});
+test("F5.2.4: manual mobile draft requires same identity, explicit confirmation and unchanged generation; replay denied",async t=>{
+ const x=await setup(t);await seed(x.a);const m=movement("synthetic-mobile-draft-01",2000),draft={format:"olo-lab-cash-v1",profile:"daniel",scope:"lab",movement:m},text=JSON.stringify(draft);
+ const p=await x.a.previewMobile({text,asOf});assert.equal(p.deltaCRC,-2000);assert.equal((await x.a.view(asOf)).generation,p.generation);
+ await assert.rejects(x.a.previewMobile({text:JSON.stringify({...draft,profile:"glory"}),asOf}),/mismatch/);
+ await assert.rejects(x.a.commitMobile({text,asOf,expectedGeneration:p.generation}),/confirmation/);
+ await x.a.commitMobile({text,asOf,expectedGeneration:p.generation,confirmation:"confirm-lab-mobile-draft"});
+ assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,98000);await assert.rejects(x.a.previewMobile({text,asOf}),/already recorded/);
+ const next=JSON.stringify({...draft,movement:movement("synthetic-mobile-draft-02",1000)});await assert.rejects(x.a.commitMobile({text:next,asOf,expectedGeneration:p.generation,confirmation:"confirm-lab-mobile-draft"}),/changed/);
+ x.actor("glory");await assert.rejects(x.a.previewMobile({text:next,asOf}),/authorization/);
+});

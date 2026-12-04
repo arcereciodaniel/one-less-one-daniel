@@ -7,6 +7,7 @@ import {auditFinancialLedger,recordedCRC} from "../engine/financial-audit.mjs";
 import {createProfileContext,resolveProfilePreferences} from "../profile/profile-context.mjs";
 import {moduleReadModel} from "./module-read-model.mjs";
 import {applySpecialized,specializedModel} from "./specialized-operations.mjs";
+import {applyCapital,capitalModel,mobileDraft} from "./capital-operations.mjs";
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 const obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
 const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
@@ -118,7 +119,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
   const configuration=resolveProfilePreferences({context,ledger,preferences});
   const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule}):null;
-  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
+  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,capitalForm:["capital","projects"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?capitalModel(ledger,asOf,requestedModule):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
  // Exact source bytes, explicit empty-cache rehearsal only. No automatic migration.
@@ -238,6 +239,38 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   await authorized();const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
   return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
  }
+ async function capitalCommand({command,expectedGeneration,asOf}={}){
+  check(dateOK(asOf),"Invalid audit date");
+  const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
+  const ledger=parse(working(s));requireAudit(ledger,asOf);
+  const before=auditFinancialLedger({ledger,asOf}),at=clock();
+  check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
+  const delta=applyCapital(ledger,command,asOf,at,before.operatingBalance.evidenceCRC);
+  requireAudit(ledger,asOf);const after=auditFinancialLedger({ledger,asOf});
+  check(Number.isFinite(before.operatingBalance.evidenceCRC)&&Number.isFinite(after.operatingBalance.evidenceCRC)&&Math.abs(after.operatingBalance.evidenceCRC-before.operatingBalance.evidenceCRC-delta)<0.005,"Capital cash delta mismatch");
+  if(command.kind!=="reserveTransfer")check(JSON.stringify(before.budget.actualCRC)===JSON.stringify(after.budget.actualCRC),"Association changed budget history");
+  await authorized();const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
+  return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
+ }
+ async function previewMobile({text,asOf}={}){
+  const s=await state();check(working(s)!==null,"Empty Lab ledger");
+  const ledger=parse(working(s)),movement=mobileDraft(text,profile);validateCash(ledger,movement,asOf);requireAudit(ledger,asOf);
+  check(!ledger.movements.some(m=>m.id===movement.id)&&!(ledger.foundationCashAudit||[]).some(a=>a.id===movement.id),"Movement ID already recorded");
+  await authorized();return {profile,scope,generation:s.generation,movement,deltaCRC:recordedCRC(movement,movement.type==="Ingreso"?"receive":"pay").value*(movement.type==="Ingreso"?1:-1)};
+ }
+ async function commitMobile({text,expectedGeneration,asOf,confirmation}={}){
+  check(confirmation==="confirm-lab-mobile-draft","Explicit mobile confirmation required");
+  const p=await previewMobile({text,asOf});check(p.generation===expectedGeneration,"Local ledger changed; refresh first");
+  return addCashMovement({movement:p.movement,expectedGeneration,asOf});
+ }
+ async function simulateCash({asOf,income,expense}={}){
+  check(validMoney(income)&&validMoney(expense)&&dateOK(asOf),"Invalid scenario");
+  const s=await state();check(working(s)!==null,"Empty Lab ledger");
+  const a=auditFinancialLedger({ledger:parse(working(s)),asOf});
+  const base=a.operatingBalance.status==="review_required"?null:a.operatingBalance.evidenceCRC;
+  check(Number.isFinite(base),"Operating balance requires review");
+  await authorized();return {asOf,generation:s.generation,baseCRC:base,incomeCRC:income,expenseCRC:expense,scenarioCRC:base+income-expense,persisted:false};
+ }
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
  // Export is not proof of storage; verification checks the actual selected file.
@@ -256,5 +289,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,specializedCommand,synchronize,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,prepareBackup,verifyBackup,lock});
 }

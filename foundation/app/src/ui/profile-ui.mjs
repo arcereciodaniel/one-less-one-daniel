@@ -140,6 +140,43 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   for(const c of m.charges)section.append(el("p",c.person+" · "+c.description+" · Pendiente: "+fmt(c.remaining,c.currency),"muted"));
   section.append(el("p","Solo registros nuevos de Foundation. Operaciones con fecha de hoy; deudas en CRC. El saldo calculado no sustituye el estado de cuenta.","muted"));body.append(section);
  }
+ function renderCapital(){
+  const m=snapshot.capitalForm;if(!m)return;
+  const section=el("section",undefined,"card"),form=el("form"),grid=el("div",undefined,"form-grid"),choice=el("select");choice.id="capital-kind";
+  const title=el("h2",active==="capital"?"Metas y reservas":"Proyectos"),lab=el("label","Operación");lab.htmlFor=choice.id;
+  const opt=(s,v,t)=>{const o=el("option",t);o.value=v;s.append(o)};
+  for(const [v,t] of active==="capital"?[["createReserve","Crear meta o reserva"],["reserveTransfer","Transferencia"]]:[["createProject","Crear proyecto"],["linkProject","Vincular gasto"]])opt(choice,v,t);
+  section.append(title,form);form.append(lab,choice,grid);
+  const fields={},notice=el("p","","muted"),save=el("button","Guardar","btn");save.type="submit";notice.setAttribute("role","status");
+  function field(k,label,type,options){const w=el("div",undefined,"field"),l=el("label",label),n=el(options?"select":"input");n.id="capital-"+k;l.htmlFor=n.id;if(options)for(const [v,t] of options)opt(n,v,t);else{n.type=type;n.required=true;if(type==="number"){n.min="0";n.step=".01"}else n.maxLength=120}w.append(l,n);grid.append(w);fields[k]=n;return n}
+  function build(){grid.replaceChildren();for(const k of Object.keys(fields))delete fields[k];save.disabled=false;
+   if(choice.value==="createReserve"){field("name","Nombre","text");field("type","Tipo","",[["goal","Meta"],["protected","Reserva"]]);field("target","Objetivo CRC","number");field("budgetCategoryId","Categoría de aporte","",[["","Sin asignación"],...m.categories.map(c=>[c.id,c.name])])}
+   else if(choice.value==="reserveTransfer"){const r=field("reserveId","Meta o reserva","",m.reserves.filter(r=>r.balance!==null).map(r=>[r.id,r.name]));field("type","Tipo","",[["Aporte","Aporte"],["Retiro a operación","Retiro a operación"]]);field("amount","Monto CRC","number");save.disabled=!r.value}
+   else if(choice.value==="createProject"){field("name","Nombre","text");field("budget","Presupuesto","number");field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]])}
+   else{const p=field("projectId","Proyecto","",m.projects.map(p=>[p.id,p.name])),v=field("movementId","Gasto existente","",m.movements.map(v=>[v.id,v.date+" · "+v.description+" · "+v.currency+" "+v.amount]));save.disabled=!p.value||!v.value}
+  }
+  choice.onchange=build;build();form.append(save,notice);const generation=snapshot.generation,id=crypto.randomUUID();
+  form.onsubmit=async e=>{e.preventDefault();if(closed||busy)return;busy=true;save.disabled=true;try{const command={id,kind:choice.value};for(const [k,n] of Object.entries(fields))command[k]=n.type==="number"?Number(n.value):n.value;await app.capitalCommand({command,expectedGeneration:generation,asOf});await refresh()}catch(e){if(/authorization|locked/i.test(e.message))lock();else notice.textContent="No se guardó: "+e.message}finally{busy=false;save.disabled=false}};
+  for(const r of m.reserves||[])section.append(el("p",r.name+" · CRC "+(r.balance??"Por revisar")+" / "+r.target,"muted"));
+  for(const p of m.projects||[])section.append(el("p",p.name+" · "+p.currency+" "+p.budget+" · "+p.links+" gastos vinculados","muted"));
+  section.append(el("p","Registros nuevos en Lab. Los vínculos de proyecto no crean un segundo gasto.","muted"));body.append(section);
+ }
+ function renderScenario(){
+  const section=el("section",undefined,"card"),form=el("form"),grid=el("div",undefined,"form-grid");section.append(el("h2","Simular efectivo"),form);form.append(grid);
+  function field(id,label){const w=el("div",undefined,"field"),l=el("label",label),n=el("input");n.id=id;n.type="number";n.min="0";n.step=".01";n.required=true;n.value="0";l.htmlFor=id;w.append(l,n);grid.append(w);return n}
+  const income=field("scenario-income","Ingreso hipotético CRC"),expense=field("scenario-expense","Gasto hipotético CRC"),button=el("button","Simular","btn"),out=el("p","","muted");button.type="submit";out.setAttribute("role","status");form.append(button,out);
+  form.onsubmit=async e=>{e.preventDefault();if(closed||busy)return;busy=true;button.disabled=true;try{const r=await app.simulateCash({asOf,income:Number(income.value),expense:Number(expense.value)});if(!closed)out.textContent="Efectivo simulado: "+amount(r.scenarioCRC)+" · No guardado"}catch(e){if(/authorization|locked/i.test(e.message))lock();else out.textContent=e.message}finally{busy=false;button.disabled=false}};
+  section.append(el("p","Ejercicio hipotético sobre el saldo operativo; no es una proyección de fechas ni altera el presupuesto.","muted"));body.append(section);
+ }
+ function renderMobile(){
+  const section=el("details",undefined,"card");section.append(el("summary","Captura móvil · importar borrador"));
+  const l=el("label","Borrador JSON de Lab"),input=el("textarea");input.id="mobile-draft";input.maxLength=4096;l.htmlFor=input.id;section.append(l,input);
+  const preview=el("button","Revisar borrador","btn secondary"),commit=el("button","Confirmar registro","btn"),out=el("p","","muted");commit.disabled=true;section.append(preview,commit,out);
+  let approved=null;input.oninput=()=>{approved=null;commit.disabled=true;out.textContent=""};
+  preview.onclick=async()=>{if(closed||busy)return;busy=true;preview.disabled=true;try{const text=input.value,p=await app.previewMobile({text,asOf});if(!closed&&input.value===text){approved={text,generation:p.generation};out.textContent=p.movement.date+" · "+p.movement.type+" · "+p.movement.currency+" "+p.movement.amount+" · "+p.movement.categoryId+" · "+p.movement.period+" · Efectivo CRC "+p.deltaCRC;commit.disabled=false}}catch(e){approved=null;commit.disabled=true;if(/authorization|locked/i.test(e.message))lock();else out.textContent=e.message}finally{busy=false;preview.disabled=false}};
+  commit.onclick=async()=>{if(closed||busy||!approved||approved.text!==input.value)return;busy=true;commit.disabled=true;try{await app.commitMobile({...approved,expectedGeneration:approved.generation,asOf,confirmation:"confirm-lab-mobile-draft"});await refresh()}catch(e){if(/authorization|locked/i.test(e.message))lock();else out.textContent=e.message}finally{busy=false;approved=null}};
+  section.append(el("p","Importación manual de borradores de prueba; no es una conexión activa con Atajos.","muted"));body.append(section);
+ }
  function render(){
   if(closed)return;
   const cfg=snapshot.configuration;
@@ -163,7 +200,9 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
-   if(active==="movements")renderCashForm();
+   if(active==="movements"){renderCashForm();renderMobile()}
+   if(["capital","projects"].includes(active))renderCapital();
+   if(active==="future")renderScenario();
    if(active==="plan")renderBudgetForm();
    if(["debts","shared"].includes(active))renderSpecialized();
    const model=snapshot.moduleView,section=document.createElement("section");section.className="card table-card";
