@@ -122,6 +122,17 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  assert.match(await page.locator("#profileContent").innerText(),/395/);
  await page.getByRole("heading",{name:"Evolución del saldo operativo"}).waitFor();
  await page.getByRole("heading",{name:"Ritmo de gasto"}).waitFor();
+ await page.getByRole("heading",{name:"Estado por categoría"}).waitFor();
+ await page.locator("#dashboard-level").selectOption("quarter");
+ await page.getByRole("heading",{name:"Presupuesto vs. real · 2026-T4",exact:true}).waitFor();
+ assert.equal(await page.locator("#dashboard-period").inputValue(),"2026-T4");
+ await page.locator('#nav [data-view="movements"]').click();
+ await page.locator("#cash-amount").waitFor();
+ assert.equal(await page.locator("#dashboard-level").count(),0);
+ await page.locator('#nav [data-view="dashboard"]').click();
+ await page.getByRole("heading",{name:"Presupuesto vs. real · 2026-12",exact:true}).waitFor();
+ assert.equal(await page.locator("#dashboard-level").inputValue(),"month");
+
  const points=page.locator('svg[aria-label="Evolución del saldo operativo real"] circle');
  assert((await points.count())>=1);
  await points.last().focus();
