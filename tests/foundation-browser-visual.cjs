@@ -136,7 +136,7 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator("#profileContent").getByRole("spinbutton",{name:/Monto /}).fill("2000");await page.getByRole("button",{name:"Actualizar monto"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===393000&&document.querySelector('input[aria-label^="Monto "]')?.value==="2000");
  page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"Eliminar",exact:true}).click();await page.waitForFunction(()=>!document.querySelector("#profileContent").innerText.includes("Synthetic UI expense"));
- await page.locator('#nav [data-view="dashboard"]').click();await page.getByText("Presupuesto vs. real · 2026-12",{exact:true}).waitFor();assert.match(await page.locator("#profileContent").innerText,/Flujo de movimientos/);
+ await page.locator('#nav [data-view="dashboard"]').click();await page.getByText("Presupuesto vs. real · 2026-12",{exact:true}).waitFor();assert.match(await page.locator("#profileContent").innerText(),/Flujo de movimientos/);
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),395000);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
