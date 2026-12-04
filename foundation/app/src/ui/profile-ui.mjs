@@ -37,6 +37,39 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    row.values.forEach((v,i)=>{const caption=el("div",labels[i]+": "+amount(v),"muted");group.append(caption);if(Number.isFinite(v)){const bar=el("div");bar.style.cssText="height:7px;border-radius:4px;background:currentColor;opacity:"+(i===0?".35":".85")+";width:"+Math.min(100,Math.abs(v)/max*100)+"%";group.append(bar)}});section.append(group)}
   return section;
  }
+ function drawLiquidity(points){
+  const section=el("section",undefined,"v7-card v7-chart-card");section.append(el("h2","Evolución del saldo operativo"),el("p","Cierres mensuales y hoy","muted"));
+  const values=points.filter(p=>Number.isFinite(p.balanceCRC)).map(p=>p.balanceCRC);
+  if(!values.length){section.append(el("p","Sin saldo histórico verificable.","muted"));return section}
+  const svg=(tag,attrs={})=>{const n=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));return n};
+  const chart=svg("svg",{viewBox:"0 0 360 190",role:"img","aria-label":"Evolución del saldo operativo real",width:"100%"});chart.style.cssText="display:block;max-height:300px;color:var(--one-chart-liquidity,var(--text))";
+  const max=Math.max(...values,0),min=Math.min(...values,0),span=max-min||1,x=i=>points.length===1?180:20+i*320/(points.length-1),y=v=>12+(max-v)/span*145;
+  chart.append(svg("line",{x1:16,x2:344,y1:y(0),y2:y(0),stroke:"var(--border)","stroke-width":1}));
+  let previous=null;
+  const selected=el("p","","muted");selected.setAttribute("role","status");
+  points.forEach((p,i)=>{
+   if(Number.isFinite(p.balanceCRC)){
+    const cx=x(i),cy=y(p.balanceCRC);
+    if(previous)chart.append(svg("line",{x1:previous.x,y1:previous.y,x2:cx,y2:cy,stroke:"currentColor","stroke-width":2.5}));
+    const dot=svg("circle",{cx,cy,r:5,fill:"currentColor",tabindex:0,role:"button","aria-label":p.date+" · "+amount(p.balanceCRC)});
+    const show=()=>{selected.textContent=p.date+" · "+amount(p.balanceCRC)};
+    dot.addEventListener("focus",show);dot.addEventListener("pointerenter",show);dot.addEventListener("click",show);dot.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();show()}});
+    chart.append(dot);previous={x:cx,y:cy};
+   }else previous=null;
+   const label=svg("text",{x:x(i),y:180,fill:"var(--muted)","font-size":9,"text-anchor":"middle"});label.textContent=p.label;chart.append(label);
+  });
+  selected.textContent=points.at(-1).date+" · "+amount(points.at(-1).balanceCRC);
+  section.append(chart,selected);
+  const details=el("details");details.append(el("summary","Consultar valores"));
+  for(const p of points)details.append(el("p",p.date+" · "+amount(p.balanceCRC),"muted"));
+  section.append(details);return section;
+ }
+ function drawPace(p){
+  const section=el("section",undefined,"v7-card");section.append(el("h2","Ritmo de gasto"));
+  const row=(label,ratio)=>{const line=el("div",undefined,"muted");line.textContent=label+" · "+(Number.isFinite(ratio)?new Intl.NumberFormat("es-CR",{style:"percent",maximumFractionDigits:1}).format(ratio):"Por revisar");section.append(line);if(Number.isFinite(ratio)){const track=el("div");track.style.cssText="height:6px;background:var(--border);border-radius:4px;margin:6px 0 12px";const bar=el("div");bar.style.cssText="height:100%;border-radius:4px;background:currentColor;width:"+Math.min(100,Math.max(0,ratio*100))+"%";track.append(bar);section.append(track)}};
+  row("Tiempo transcurrido",p.elapsedDays/p.daysInMonth);row("Presupuesto consumido",p.consumedRatio);
+  section.append(el("p","Consumo de asignaciones registradas, no una estimación de dinero disponible.","muted"));return section;
+ }
  function renderCashForm(){
   const f=snapshot.cashForm;if(!f)return;
   const form=el("form",undefined,"card"),heading=el("h2","Nuevo movimiento"),grid=el("div",undefined,"form-grid");form.append(heading,grid);
@@ -296,7 +329,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    if(snapshot.dashboard){
     const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
     charts.append(drawChart("Presupuesto vs. real · "+d.month,d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
-    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(card("Presupuesto restante del mes",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
+    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);if(d.liquidity)body.append(drawLiquidity(d.liquidity));if(d.pace)body.append(drawPace(d.pace));body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(card("Presupuesto restante del mes",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
    }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
