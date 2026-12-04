@@ -98,6 +98,48 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    details.append(line)}
   body.append(details);
  }
+ function renderSpecialized(){
+  const m=snapshot.specializedForm;if(!m)return;
+  const section=el("section",undefined,"card"),form=el("form"),grid=el("div",undefined,"form-grid"),choice=el("select");choice.id="special-kind";
+  const title=el("h2",active==="debts"?"Nueva operación de deuda":"Nueva operación de cobro"),lab=el("label","Operación");lab.htmlFor=choice.id;
+  const opts=active==="debts"?[["createDebt","Registrar deuda CRC"],["debtPayment","Registrar pago"],["financedPurchase","Compra financiada"]]:[["createCharge","Registrar cobro"],["collect","Registrar abono"]];
+  function opt(s,v,t){const o=el("option",t);o.value=v;s.append(o)}
+  for(const [v,t] of opts)opt(choice,v,t);form.append(lab,choice,grid);section.append(title,form);
+  const fields={};let id=crypto.randomUUID();
+  function field(k,label,type,options){const wrap=el("div",undefined,"field"),l=el("label",label),n=el(options?"select":"input");n.id="special-"+k;l.htmlFor=n.id;
+   if(options)for(const [v,t] of options)opt(n,v,t);else{n.type=type;n.required=true;if(type==="number"){n.step=".01";n.min="0"}else if(type==="text")n.maxLength=120}
+   wrap.append(l,n);grid.append(wrap);fields[k]=n;return n}
+  const notice=el("p","","muted"),save=el("button","Guardar operación","btn");save.type="submit";notice.setAttribute("role","status");
+  function build(){grid.replaceChildren();for(const k of Object.keys(fields))delete fields[k];const kind=choice.value;
+   if(kind==="createDebt"){field("name","Nombre","text");field("type","Tipo","",[["Tarjeta","Tarjeta"],["Préstamo","Préstamo"]])}
+   else if(kind==="createCharge"){field("person","Persona","text");field("description","Concepto","text");field("currency","Moneda","",[["CRC","CRC"],["USD","USD"]])}
+   else if(kind==="collect"){
+    const list=m.charges.filter(c=>c.remaining>0);const charge=field("chargeId","Cobro","",list.map(c=>[c.id,c.person+" · "+c.description+" · "+c.currency+" "+c.remaining]));
+    const cash=field("kindOfCash","Clasificación","",[["reimbursement","Reembolso"],["income","Ingreso"]]);const cat=field("categoryId","Categoría de ingreso","",m.categories.filter(c=>c.type==="Ingreso").map(c=>[c.id,c.name]));
+    const fx=["fxBuy","fxSell"].map(k=>field(k,k==="fxBuy"?"Compra histórica":"Venta histórica","number"));fx.push(field("fxDate","Fecha de tasa","date"));
+    const toggle=()=>{const usd=list.find(c=>c.id===charge.value)?.currency==="USD";for(const n of fx){n.parentElement.hidden=!usd;n.disabled=!usd}cat.parentElement.hidden=cash.value!=="income";cat.disabled=cash.value!=="income";save.disabled=!charge.value||!m.period||(cash.value==="income"&&!cat.value)};
+    charge.onchange=cash.onchange=toggle;toggle();
+   }else{const pay=kind==="debtPayment";const d=field("debtId","Deuda","",m.debts.filter(d=>d.active&&d.remaining!==null&&(pay||d.type==="Tarjeta")).map(d=>[d.id,d.name+" · CRC "+d.remaining]));
+    const cat=field("categoryId","Categoría","",m.categories.filter(c=>c.type===(pay?"Pago deuda":"Gasto")).map(c=>[c.id,c.name]));
+    if(pay)field("principal","Capital aplicado","number");else field("description","Descripción","text");
+    save.disabled=!d.value||!cat.value||!m.period;
+   }
+   field("amount",kind==="createDebt"?"Saldo inicial registrado":"Monto","number");
+   if(["createDebt","createCharge"].includes(kind))save.disabled=false;
+  }
+  choice.onchange=build;build();form.append(save,notice);
+  const generation=snapshot.generation;
+  form.onsubmit=async e=>{e.preventDefault();if(closed||busy)return;busy=true;save.disabled=true;
+   try{const command={kind:choice.value,id};for(const [k,n] of Object.entries(fields))if(!n.disabled)command[k]=n.type==="number"?Number(n.value):n.value;
+    if(!["createDebt","createCharge"].includes(command.kind))command.period=m.period;
+    await app.specializedCommand({command,expectedGeneration:generation,asOf});await refresh()
+   }catch(e){if(/authorization|locked/i.test(e.message))lock();else notice.textContent="No se guardó: "+e.message}finally{busy=false;save.disabled=false}
+  };
+  const fmt=(n,c)=>n===null?"Por revisar":new Intl.NumberFormat("es-CR",{style:"currency",currency:c}).format(n);
+  for(const d of m.debts)section.append(el("p",d.name+" · Saldo calculado: "+fmt(d.remaining,"CRC"),"muted"));
+  for(const c of m.charges)section.append(el("p",c.person+" · "+c.description+" · Pendiente: "+fmt(c.remaining,c.currency),"muted"));
+  section.append(el("p","Solo registros nuevos de Foundation. Operaciones con fecha de hoy; deudas en CRC. El saldo calculado no sustituye el estado de cuenta.","muted"));body.append(section);
+ }
  function render(){
   if(closed)return;
   const cfg=snapshot.configuration;
@@ -117,12 +159,13 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    if(snapshot.dashboard){
     const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
     charts.append(drawChart("Presupuesto vs. real · "+d.month,d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
-    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);body.append(el("p",d.flowNote,"muted"));
+    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(el("p",d.flowNote,"muted"));
    }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
    if(active==="movements")renderCashForm();
    if(active==="plan")renderBudgetForm();
+   if(["debts","shared"].includes(active))renderSpecialized();
    const model=snapshot.moduleView,section=document.createElement("section");section.className="card table-card";
    const head=document.createElement("div");head.className="table-head";
    const h=document.createElement("strong");h.textContent=model.title+" · Consulta";head.append(h);

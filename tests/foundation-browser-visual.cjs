@@ -75,7 +75,7 @@ for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{wid
 }
 test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
- const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
   if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Isolated financial rehearsal</title>"});
@@ -103,7 +103,7 @@ test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encryp
 test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only financial view and session lock",async t=>{
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
@@ -143,6 +143,10 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.getByText("Categorías",{exact:true}).click();await page.locator("#category-name").fill("Transporte prueba");await page.getByRole("button",{name:"Agregar categoría"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"plan")).budgetForm.categories.some(c=>c.name==="Transporte prueba"));
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),395000);
+ await page.locator('#nav [data-view="shared"]').click();await page.locator("#special-person").fill("Persona prueba");await page.locator("#special-description").fill("Cobro prueba");await page.locator("#special-amount").fill("1000");await page.getByRole("button",{name:"Guardar operación"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"shared")).specializedForm.charges.length===1);
+ await page.locator("#special-kind").selectOption("collect");await page.locator("#special-amount").fill("400");await page.getByRole("button",{name:"Guardar operación"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===395400);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
  // Fresh shell for the other authenticated profile, same browser storage.

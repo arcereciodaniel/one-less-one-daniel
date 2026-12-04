@@ -6,6 +6,7 @@ import {createFinancialEngine} from "../engine/financial-engine.mjs";
 import {auditFinancialLedger,recordedCRC} from "../engine/financial-audit.mjs";
 import {createProfileContext,resolveProfilePreferences} from "../profile/profile-context.mjs";
 import {moduleReadModel} from "./module-read-model.mjs";
+import {applySpecialized,specializedModel} from "./specialized-operations.mjs";
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 const obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
 const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
@@ -51,10 +52,10 @@ function dashboardReadModel(ledger,engine,audit,asOf){
  const rows=categories.map(c=>({name:c.name,plan:ps.reduce((sum,p)=>sum+engine.toCRC(p.categoryBudgets?.[c.id]||0,p.categoryBudgetCurrencies?.[c.id]||"CRC","pay",engine.currentRates()),0),actual:actual===null?null:actual.filter(x=>keys.has(x.period)&&x.categoryId===c.id).reduce((n,x)=>n+x.amountCRC,0)}));
  // Planned amounts are valued at current rates, never substituted for historical actuals.
  const monthly=ledger.movements.filter(m=>m.date?.startsWith(month)&&m.date<=asOf);
- const ordinary=monthly.filter(m=>["Ingreso","Gasto","Pago deuda"].includes(m.type));
- let income=0,outflow=0,valid=audit.operatingBalance.status!=="review_required";
- for(const m of ordinary){const refund=m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso",receive=m.type==="Ingreso"||refund;if(m.financedDebtId&&m.type==="Gasto")continue;const r=recordedCRC(m,receive?"receive":"pay");if(r.value===null){valid=false;continue}if(receive)income+=r.value;else outflow+=r.value}
- return {month,budget:rows,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",flowNote:"Movimientos del mes; excluye transferencias de reservas y compras financiadas."};
+ const ordinary=monthly.filter(m=>["Ingreso","Gasto","Pago deuda"].includes(m.type)||(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso"));
+ let income=0,outflow=0,reimbursements=0,valid=audit.operatingBalance.status!=="review_required";
+ for(const m of ordinary){const refund=m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso",receive=m.type==="Ingreso"||refund;if(m.financedDebtId&&m.type==="Gasto")continue;const r=recordedCRC(m,receive?"receive":"pay");if(r.value===null){valid=false;continue}if(refund)reimbursements+=r.value;else if(receive)income+=r.value;else outflow+=r.value}
+ return {month,budget:rows,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",reimbursements:valid?reimbursements:null,flowNote:"Movimientos del mes; reembolsos separados de ingresos, excluye transferencias de reservas y compras financiadas."};
 }
 
 
@@ -117,7 +118,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
   const configuration=resolveProfilePreferences({context,ledger,preferences});
   const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule}):null;
-  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
+  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
  // Exact source bytes, explicit empty-cache rehearsal only. No automatic migration.
@@ -225,6 +226,18 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
   return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
  }
+ async function specializedCommand({command,expectedGeneration,asOf}={}){
+  check(dateOK(asOf),"Invalid audit date");
+  const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
+  const ledger=parse(working(s));requireAudit(ledger,asOf);
+  const before=auditFinancialLedger({ledger,asOf}),at=clock();
+  check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
+  const delta=applySpecialized(ledger,command,asOf,at);
+  requireAudit(ledger,asOf);const after=auditFinancialLedger({ledger,asOf});
+  check(Number.isFinite(before.operatingBalance.evidenceCRC)&&Number.isFinite(after.operatingBalance.evidenceCRC)&&Math.abs(after.operatingBalance.evidenceCRC-before.operatingBalance.evidenceCRC-delta)<0.005,"Specialized cash delta mismatch");
+  await authorized();const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
+  return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
+ }
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
  // Export is not proof of storage; verification checks the actual selected file.
@@ -243,5 +256,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,synchronize,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,specializedCommand,synchronize,prepareBackup,verifyBackup,lock});
 }

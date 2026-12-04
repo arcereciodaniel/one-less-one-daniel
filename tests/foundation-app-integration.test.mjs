@@ -146,3 +146,46 @@ test("F5.2.2: unassigned and missing current USD rates do not create invented av
  await seed(x.a,JSON.stringify(l));const v=await x.a.view(asOf,{},"plan");assert.equal(v.budgetForm.rows[0].planCRC,null);assert.equal(v.budgetForm.rows[0].remainingCRC,null);
  await assert.rejects(x.a.budgetCommand({command:{kind:"assign",period:"p",categoryId:"food",amount:20,currency:"USD"},expectedGeneration:v.generation,asOf}),/FX requires review/);
 });
+
+test("F5.2.3: financed purchase affects debt and expense but not cash; payment separates capital and interest",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"debt",name:"Debt",type:"Pago deuda"});await seed(x.a,JSON.stringify(l));await x.a.synchronize();
+ const cmd=async command=>x.a.specializedCommand({command,expectedGeneration:(await x.a.view(asOf)).generation,asOf}),id="synthetic-debt-0001";
+ await cmd({kind:"createDebt",id,name:"Card",type:"Tarjeta",amount:50000});
+ await cmd({kind:"financedPurchase",id:"synthetic-card-buy-01",debtId:id,amount:5000,categoryId:"food",period:"p",description:"Purchase"});
+ let v=await x.a.view(asOf,{},"debts");assert.equal(v.financial.operatingBalance.evidenceCRC,100000);assert.equal(v.specializedForm.debts[0].remaining,55000);
+ await cmd({kind:"debtPayment",id:"synthetic-card-pay-01",debtId:id,amount:10000,principal:8000,categoryId:"debt",period:"p"});
+ v=await x.a.view(asOf,{},"debts");assert.equal(v.financial.operatingBalance.evidenceCRC,90000);assert.equal(v.specializedForm.debts[0].remaining,47000);
+ assert.deepEqual(Object.fromEntries(v.financial.budget.actualCRC.map(r=>[r.categoryId,r.amountCRC])),{food:5000,debt:10000});
+ await assert.rejects(cmd({kind:"debtPayment",id:"synthetic-overpay-01",debtId:id,amount:50000,principal:50000,categoryId:"debt",period:"p"}),/Invalid principal/);
+ await assert.rejects(cmd({kind:"debtPayment",id:"synthetic-card-pay-01",debtId:id,amount:10000,principal:8000,categoryId:"debt",period:"p"}),/duplicate/);
+ assert.equal((await x.a.synchronize()).status,"synced");const b=await x.open({indexedDB:new IDBFactory()});await b.synchronize();assert.equal((await b.view(asOf,{},"debts")).specializedForm.debts[0].remaining,47000);
+});
+test("F5.2.3: USD collection partial and final reimbursements linked once, no ordinary income or budget expense",async t=>{
+ const x=await setup(t);await seed(x.a);const cmd=async command=>x.a.specializedCommand({command,expectedGeneration:(await x.a.view(asOf)).generation,asOf}),id="synthetic-charge-01";
+ await cmd({kind:"createCharge",id,person:"Test",description:"Hotel",currency:"USD",amount:100});
+ let v=await x.a.view(asOf,{},"shared");assert.equal(v.specializedForm.charges[0].remaining,100);assert.equal(v.financial.operatingBalance.evidenceCRC,100000);
+ const pay={kind:"collect",id:"synthetic-cobro-pay-01",chargeId:id,amount:40,period:"p",kindOfCash:"reimbursement",fxBuy:480,fxSell:500,fxDate:asOf};
+ await cmd(pay);v=await x.a.view(asOf,{},"shared");assert.equal(v.specializedForm.charges[0].remaining,60);assert.equal(v.financial.operatingBalance.evidenceCRC,119200);
+ await assert.rejects(cmd(pay),/duplicate/);await assert.rejects(cmd({...pay,id:"synthetic-cobro-over",amount:61}),/exceeds/);
+ await cmd({...pay,id:"synthetic-cobro-pay-02",amount:60,fxBuy:490,fxSell:510});
+ v=await x.a.view(asOf,{},"shared");assert.equal(v.specializedForm.charges[0].remaining,0);assert.equal(v.financial.operatingBalance.evidenceCRC,148600);assert.deepEqual(v.financial.budget.actualCRC,[]);
+ const dash=await x.a.view(asOf);assert.equal(dash.dashboard.flow.income,0);assert.equal(dash.dashboard.reimbursements,48600);
+ const password="synthetic specialized backup phrase",p=await x.a.prepareBackup({password,expectedGeneration:v.generation}),r=await backup.verifyFile({file:new File([p.text],p.id),password,profile:"daniel",scope:"lab",expectedId:p.id}),data=JSON.parse(r.raw);
+ assert.equal(data.sharedCharges[0].status,"paid");assert.equal(data.movements.length,2);assert.equal(data.sharedCharges[0].payments.length,2);assert.equal(data.foundationSpecializedAudit.length,3);
+});
+test("F5.2.3: legacy debt and collection read-only; invalid principal and missing FX cannot change ledger",async t=>{
+ const x=await setup(t),l=fixture();l.debts=[{id:"legacy",name:"Legacy",type:"Tarjeta",crc:50000,usd:0}];l.sharedCharges=[{id:"old",person:"Old",amount:10,currency:"CRC",payments:[],status:"pending"}];l.categories.push({id:"debt",name:"Debt",type:"Pago deuda"});await seed(x.a,JSON.stringify(l));
+ const v=await x.a.view(asOf),cmd=command=>x.a.specializedCommand({command,expectedGeneration:v.generation,asOf});
+ await assert.rejects(cmd({kind:"debtPayment",id:"synthetic-legacy-pay",debtId:"legacy",amount:1000,principal:1000,categoryId:"debt",period:"p"}),/Only new/);
+ await assert.rejects(cmd({kind:"collect",id:"synthetic-legacy-cob",chargeId:"old",amount:1,period:"p",kindOfCash:"reimbursement"}),/requires review/);
+ assert.equal((await x.a.view(asOf)).generation,v.generation);
+ x.actor("glory");await assert.rejects(cmd({kind:"createDebt",id:"synthetic-debt-0002",name:"New",type:"Tarjeta",amount:0}),/authorization/);
+});
+test("F5.2.3: explicit income collection distinct from reimbursement; stale generation blocked",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"income",type:"Ingreso",name:"Income"});await seed(x.a,JSON.stringify(l));
+ const id="synthetic-charge-income",v=await x.a.view(asOf);await x.a.specializedCommand({command:{kind:"createCharge",id,person:"Test",description:"Service",currency:"CRC",amount:1000},expectedGeneration:v.generation,asOf});
+ const pay={kind:"collect",id:"synthetic-income-payment",chargeId:id,amount:1000,period:"p",categoryId:"income",kindOfCash:"income"};
+ await assert.rejects(x.a.specializedCommand({command:pay,expectedGeneration:v.generation,asOf}),/changed/);
+ await x.a.specializedCommand({command:pay,expectedGeneration:(await x.a.view(asOf)).generation,asOf});
+ const d=await x.a.view(asOf);assert.equal(d.dashboard.flow.income,1000);assert.equal(d.dashboard.reimbursements,0);assert.equal(d.financial.operatingBalance.evidenceCRC,101000);
+});
