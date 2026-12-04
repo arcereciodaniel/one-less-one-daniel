@@ -22,7 +22,10 @@ function boot(t,ledger){
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true};w.HTMLDialogElement.prototype.close=function(){this.open=false};
  w.HTMLElement.prototype.scrollIntoView=function(){};w.HTMLCanvasElement.prototype.getContext=function(){return new Proxy({},{get:(_,k)=>k==="measureText"?()=>({width:80}):()=>{}})};
  w.alert=()=>{};w.confirm=()=>true;w.prompt=()=>null;w.fetch=async()=>{throw Error("offline")};
- w.localStorage.setItem("daniel_finanzas_local_v1",JSON.stringify(ledger));
+ // Mark rate check complete for the test browser day; do not trigger legacy asynchronous network refresh.
+ const seed=structuredClone(ledger),d=new w.Date();
+ seed.settings.fxCheckedOn=String(d.getFullYear())+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+ w.localStorage.setItem("daniel_finanzas_local_v1",JSON.stringify(seed));
  w.eval(script+"\nwindow.__baseline={data,currentRates,ratesFromRecord,toCRC,fromCRC,recordToCRC,movementAmountCRC,signedMovement,movementCategoryAmountCRC,periodIncomeTotalCRC,periodExpenseTotalCRC,allProjectedRows,actualBalanceAt,latestReconciliation,reserveBalanceAt,reserveTotals,reserveOperatingDelta,reserveTargetCRC,debtPayments,debtPrincipalPayments,debtOutstanding,debtProgressPercent,debtUtil,debtPaymentsNeedReconciliation,activeDebtTotal,activeDebtMinimumTotal,activeDebtBreakdown};");
  return w.__baseline;
 }
