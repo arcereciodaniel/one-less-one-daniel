@@ -13,7 +13,9 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  const controller=new AbortController(),signal=controller.signal;
  const text=(id,value)=>{get("#"+id).textContent=value};
  function clear(){snapshot=null;current=null;movementQuery={};body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
- function lock(){if(closed)return;closed=true;controller.abort();prefs.close();app.lock();clear()}
+ let unsubscribe=()=>{};
+ function lock(){if(closed)return;closed=true;unsubscribe();controller.abort();clear();prefs.close();app.lock()}
+ if(typeof app.onLock==="function")unsubscribe=app.onLock(lock);
  const listen=(el,event,fn)=>el.addEventListener(event,fn,{signal});
  function card(label,value){
   const el=document.createElement("div");el.className="card kpi";const l=document.createElement("div");l.className="label";l.textContent=label;const v=document.createElement("div");v.className="value";v.textContent=value;el.append(l,v);return el;
@@ -278,6 +280,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   }
  }
  async function refresh(){
+  if(closed)return;
   const p=await prefs.load(),v=await app.view(asOf,p,active,movementQuery);
   if(closed)return;
   if(v.profile!==profile||v.scope!=="lab")throw Error("Profile mismatch");
