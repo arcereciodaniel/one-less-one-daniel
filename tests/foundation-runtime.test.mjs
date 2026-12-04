@@ -210,3 +210,35 @@ test("F5.3.5a: runtime authenticates receipt route and denies cross-profile or p
  assert.equal((await x.call("/api/v1/lab/ledger/receipt","GET",cookie)).status,403);
  assert.equal(count(x.d),1);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
 });
+
+test("F5.3.5b: strict device idle, hidden page, offline and page exit lock without deleting pending data",async t=>{
+ const x=await setup(t),idb=new IDBFactory(),{cookie}=await x.login("daniel");
+ let now=1796300000;
+ const document=new EventTarget(),window=new EventTarget();document.visibilityState="visible";
+ const authorize=async()=>{const r=await x.call("/auth/session","GET",cookie,{"X-OLO-Session-Policy":"strict-encrypted-lab"});return r.ok?{...await r.json(),scopes:["lab"]}:null};
+ const open=async mode=>{const a=await createLabApplication({origin,productionOrigin,profile:"daniel",scope:"lab",indexedDB:idb,authorize,backup:S,sessionPolicy:"strict-encrypted-lab",sessionClock:()=>now,deviceLifecycle:{document,window},encryptedCache:{mode,password:"synthetic device lifecycle phrase",confirmation:"synthetic-lab-only"}});t.after(()=>a.lock());return a};
+ let a=await open("create");await a.seed({raw:JSON.stringify(profileFixture("daniel")),expectedGeneration:0,confirmation:"synthetic-lab-only"});
+ const before=await a.view(auditDate);
+ now+=299;x.advance(299);assert.deepEqual(await a.view(auditDate),before);
+ document.dispatchEvent(new Event("keydown")); // untrusted event cannot reset idle
+ now++;x.advance(1);await assert.rejects(a.view(auditDate),/authorization/);await assert.rejects(a.view(auditDate),/locked/);
+ a=await open("unlock");assert.deepEqual(await a.view(auditDate),before);
+ document.visibilityState="hidden";document.dispatchEvent(new Event("visibilitychange"));
+ await assert.rejects(a.view(auditDate),/locked/);
+ await assert.rejects(open("unlock"),/authorization/);
+ document.visibilityState="visible";a=await open("unlock");assert.deepEqual(await a.view(auditDate),before);
+ window.dispatchEvent(new Event("offline"));await assert.rejects(a.view(auditDate),/locked/);
+ a=await open("unlock");window.dispatchEvent(new Event("pagehide"));await assert.rejects(a.view(auditDate),/locked/);
+ a=await open("unlock");assert.deepEqual(await a.view(auditDate),before);
+ now--;await assert.rejects(a.view(auditDate),/authorization/);assert.equal(count(x.d),0);
+});
+test("F5.3.5b: server rejects a strict binding from a different same-profile session before ledger mutation",async t=>{
+ const x=await setup(t),a=await x.login("daniel"),b=await x.login("daniel");
+ const session=async cookie=>(await x.call("/auth/session","GET",cookie,{"X-OLO-Session-Policy":"strict-encrypted-lab"})).json();
+ const aa=await session(a.cookie),bb=await session(b.cookie);assert.notEqual(aa.sessionBinding,bb.sessionBinding);
+ const h={"X-OLO-Expected-Profile":"daniel","X-OLO-Session-Binding":aa.sessionBinding,"Content-Type":"application/json","X-OLO-Parent-Revision":"0","X-OLO-Operation-Id":"synthetic-binding-test-01"};
+ assert.equal((await x.call("/api/v1/lab/ledger","PUT",b.cookie,h,raw(1))).status,401);
+ assert.equal(count(x.d),0);
+ assert.equal((await x.call("/api/v1/lab/ledger","PUT",a.cookie,h,raw(1))).status,201);
+ assert.equal(count(x.d),1);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
+});
