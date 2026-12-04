@@ -717,3 +717,23 @@ test("Foundation Lab: dashboard period filters preserve present balance and isol
  await assert.rejects(x.a.view(asOf,{},"dashboard",{},{level:"month",value:"2030-01"}),/Unknown dashboard/);
  assert.equal((await x.a.view(asOf)).dashboard.selection.value,"2026-12");assert.equal(count(x.d),0);
 });
+
+test("Foundation Lab: budget interval aggregation preserves original currencies, historical spending and edit scope",async t=>{
+ const x=await setup(t),data=fixture();
+ data.settings.payDays={first:14,second:28};
+ data.periods.unshift({key:"nov2",date:"2026-11-14",budgetMonth:"2026-11",fortnight:2,quarter:"2026-T4",opening:100000,categoryBudgets:{food:10000}});
+ data.periods[1].opening=null;
+ data.periods.push({key:"dec2",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,quarter:"2026-T4",opening:null,categoryBudgets:{food:30},categoryBudgetCurrencies:{food:"USD"}});
+ await seed(x.a,JSON.stringify(data));await add(x.a,movement("synthetic-budget-scope",2000));
+ const current=await x.a.view(asOf,{},"plan");
+ const quarter=await x.a.view(asOf,{},"plan",{},{},{level:"quarter",value:"2026-T4"});
+ const november=await x.a.view(asOf,{},"plan",{},{},{level:"month",value:"2026-11"});
+ const second=await x.a.view(asOf,{},"plan",{},{},{level:"period",value:"dec2"});
+ assert.equal(current.budgetForm.summary[0].planCRC,35300);assert.equal(current.budgetForm.summary[0].actualCRC,2000);assert.equal(current.budgetForm.summary[0].remainingCRC,33300);
+ assert.equal(quarter.budgetForm.summary[0].planCRC,45300);
+ assert.deepEqual(november.budgetForm.selectedPeriods.map(p=>p.key),["nov2"]);assert.equal(november.budgetForm.summary[0].periods[0].editable,false);
+ assert.deepEqual(second.budgetForm.summary[0].periods,[{period:"dec2",amount:30,currency:"USD",editable:true}]);
+ assert.equal(second.budgetForm.summary[0].planCRC,15300);
+ assert.equal(quarter.generation,current.generation);assert.deepEqual(quarter.budgetForm.rows,current.budgetForm.rows);
+ assert.equal((await x.a.view(asOf,{},"plan")).budgetForm.selection.value,"2026-12");assert.equal(count(x.d),0);
+});
