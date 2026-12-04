@@ -77,5 +77,25 @@ export async function bindLedger(env,profile,scope){
   check(confirmed?.digest===digest,503,"commit_unconfirmed");
   return {revision,digest,replayed:false};
  }
- return Object.freeze({read,commit});
+ // Read-only receipt evidence from the immutable revision slot, not a
+ // comparison with the latest snapshot or an assumption from a lost response.
+ async function receipt({operationId,parent,digest}){
+  check(scope==="lab",403,"forbidden");
+  check(typeof operationId==="string"&&/^[a-zA-Z0-9_-]{16,80}$/.test(operationId)&&Number.isSafeInteger(parent)&&parent>=0&&parent<Number.MAX_SAFE_INTEGER&&typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest),400,"invalid_receipt_query");
+  const revision=parent+1,headRevision=await head();
+  const evidence={operationId,parent,digest,headRevision};
+  if(headRevision<revision)return {...evidence,status:"unresolved"};
+  const slot=await first("SELECT * FROM olo_ledger_revision WHERE revision=?",revision);
+  check(slot&&slot.parent_revision===parent,503,"storage_integrity");
+  const verified=await read(revision);
+  check(verified&&verified.digest===slot.content_sha256,503,"storage_integrity");
+  const existing=await lookup(operationId);
+  if(existing){
+   check(existing.revision===revision&&slot.operation_id===operationId&&existing.content_sha256===digest&&verified.digest===digest,409,"operation_conflict");
+   return {...evidence,status:"accepted",revision};
+  }
+  check(slot.operation_id!==operationId,503,"storage_integrity");
+  return {...evidence,status:"superseded",occupiedRevision:revision,occupiedDigest:verified.digest};
+ }
+ return Object.freeze({read,commit,receipt});
 }
