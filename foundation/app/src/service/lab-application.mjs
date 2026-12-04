@@ -485,6 +485,14 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
  // Export is not proof of storage; verification checks the actual selected file.
+ async function prepareDeviceRecovery({password,expectedGeneration,confirmation}={}){
+  await authorized();check(encryptedCache&&confirmation==="export-synthetic-device-recovery","Explicit encrypted Lab recovery export required");
+  const result=await cache.prepareRecoveryBundle({password,expectedGeneration});await authorized();return result;
+ }
+ async function verifyDeviceRecovery({file,password,expectedId,expectedGeneration}={}){
+  await authorized();check(encryptedCache,"Encrypted Lab recovery required");
+  const result=await cache.verifyRecoveryBundle({file,password,expectedId,expectedGeneration});await authorized();return result;
+ }
  async function prepareBackup({password,expectedGeneration}){
   const s=await state(),raw=working(s);
   check(raw!==null&&s.generation===expectedGeneration,"Local ledger changed or empty");
@@ -500,5 +508,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,lock});
 }
