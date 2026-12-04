@@ -1,0 +1,63 @@
+name: Foundation Cloudflare inventory (read only)
+on:
+  push:
+    branches: ['foundation/f5-release']
+    paths: ['.github/workflows/foundation-cloudflare-inventory.yml']
+permissions: {}
+jobs:
+  inventory:
+    if: github.ref == 'refs/heads/foundation/f5-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: olo-lab-inventory
+    steps:
+      - name: Check inventory without exposing provider identifiers
+        env:
+          CF_TOKEN: ${{ secrets.OLO_LAB_INVENTORY_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.OLO_LAB_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          token = os.environ.get("CF_TOKEN", "")
+          account = os.environ.get("CF_ACCOUNT", "")
+          if not token or not re.fullmatch(r"[0-9a-fA-F]{32}", account):
+              raise SystemExit("Inventory credentials not configured.")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect)
+          base = "https://api.cloudflare.com/client/v4/accounts/" + account
+          def get(path):
+              req = urllib.request.Request(base + path, headers={"Authorization":"Bearer " + token, "Accept":"application/json"}, method="GET")
+              with opener.open(req, timeout=15) as r:
+                  data = r.read(1048577)
+              if len(data) > 1048576:
+                  raise ValueError()
+              value = json.loads(data)
+              if value.get("success") is not True or not isinstance(value.get("result"), list):
+                  raise ValueError()
+              return value
+          try:
+              w = get("/workers/scripts")
+              d = get("/d1/database?per_page=100&page=1&fields=name")
+              workers = w["result"]
+              dbs = d["result"]
+              if not all(isinstance(x, dict) and isinstance(x.get("id"),str) for x in workers):
+                  raise ValueError()
+              if not all(isinstance(x, dict) and isinstance(x.get("name"),str) for x in dbs):
+                  raise ValueError()
+              info = d.get("result_info",{})
+              if info.get("total_count") != len(dbs):
+                  raise ValueError()
+              names = {"olo-foundation-lab-auth","olo-foundation-lab-daniel","olo-foundation-lab-glory"}
+              print("Workers inventory connection: OK")
+              print("D1 inventory connection: OK")
+              print("Database count:", len(dbs))
+              print("Proposed worker name unoccupied:", not any(x["id"]=="olo-foundation-lab" for x in workers))
+              print("Proposed database names unoccupied:", not any(x["name"] in names for x in dbs))
+              print("Three slots under ten-database free limit:", len(dbs)+3 <= 10)
+              print("Actual billing plan not verified. No provider changes performed.")
+          except Exception:
+              raise SystemExit("Inventory request failed or response incomplete. No response body or credentials logged.") from None
+          PY
