@@ -117,3 +117,25 @@ test("F5.3.4a: duplicate movement IDs block record-level diagnosis",async t=>{
  const before=await other.load(),r=await inspectSyncConflict({cache:other,transport:x.transport});
  assert.equal(r.status,"unreliable_movement_identity");assert.equal(r.movements,undefined);assert.equal(r.mergeAllowed,false);assert.deepEqual(await other.load(),before);
 });
+
+test("F5.3.4d regression: canonical positive receipt parents accepted, noncanonical parents rejected",async t=>{
+ const x=await setup(t);
+ for(let i=1;i<=11;i++){await stage(x.c,i);assert.equal((await sync(x)).status,"synced")}
+ const api=createLedgerApi({origin,authenticate:async()=>({profile:"daniel",scopes:["lab"]})});
+ const env={OLO_DANIEL_LAB:x.d.db,OLO_GLORY_LAB:x.g.db};
+ const request=async(parent,operationId,digest,profile="daniel",scope="lab")=>api(new Request(origin+"/api/v1/"+scope+"/ledger/receipt",{headers:{"X-OLO-Expected-Profile":profile,"X-OLO-Parent-Revision":parent,"X-OLO-Operation-Id":operationId,"X-OLO-SHA256":digest}}),env);
+ for(const parent of [0,1,10]){
+  const row=x.d.d.prepare("SELECT * FROM olo_ledger_revision WHERE revision=?").get(parent+1);
+  const r=await request(String(parent),row.operation_id,row.content_sha256);
+  assert.equal(r.status,200);assert.deepEqual(await r.json(),{operationId:row.operation_id,parent,digest:row.content_sha256,headRevision:11,status:"accepted",revision:parent+1});
+  const absent=await request(String(parent),op(90),row.content_sha256);
+  assert.equal(absent.status,200);assert.equal((await absent.json()).status,"superseded");
+ }
+ for(const parent of ["01","-1","1.0","1e1","1d","9007199254740991"]){
+  assert.equal((await request(parent,op(1),"0".repeat(64))).status,400);
+ }
+ assert.equal((await request("0",op(1),"0".repeat(64))).status,409);
+ assert.equal((await request("0",op(1),"0".repeat(64),"glory")).status,403);
+ assert.equal((await request("0",op(1),"0".repeat(64),"daniel","production")).status,404);
+ assert.equal(x.d.d.prepare("SELECT count(*) n FROM olo_ledger_revision").get().n,11);
+});
