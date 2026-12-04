@@ -469,3 +469,37 @@ test("F5.3.4a: authorized application exposes conflict review without changing f
  assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),2);
  x.actor("glory");await assert.rejects(a.reviewSyncConflict(),/authorization/);
 });
+
+test("F5.3.4b: independent cash appends preview combined CRC and historical USD without writes",async t=>{
+ const x=await setup(t),a=await x.open({indexedDB:new IDBFactory(),encryptedCache:encryptedOptions("create")});
+ await seed(x.a);await x.a.synchronize();await a.synchronize();
+ await add(x.a,movement("synthetic-remote-append",1000));await x.a.synchronize();
+ await add(a,{...movement("synthetic-local-append",10),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf});
+ assert.equal((await a.synchronize()).status,"conflict");
+ const before=await a.view(asOf),server=await x.a.view(asOf),p=await a.previewSyncReconciliation({asOf});
+ assert.equal(p.status,"preview_ready");assert.equal(p.baseCRC,100000);assert.equal(p.localCRC,95000);assert.equal(p.remoteCRC,99000);assert.equal(p.proposedCRC,94000);
+ assert.deepEqual(p.localIds,["synthetic-local-append"]);assert.deepEqual(p.remoteIds,["synthetic-remote-append"]);
+ assert.match(p.proposedDigest,/^[a-f0-9]{64}$/);assert.equal(p.receiptUnresolved,true);assert.equal(p.applyAllowed,false);assert.equal(p.raw,undefined);
+ assert.deepEqual(await a.previewSyncReconciliation({asOf}),p);assert.deepEqual(await a.view(asOf),before);assert.deepEqual(await x.a.view(asOf),server);assert.equal(count(x.d),2);
+ x.actor("glory");await assert.rejects(a.previewSyncReconciliation({asOf}),/authorization/);
+});
+test("F5.3.4b: conflicting edits to existing history are not merged",async t=>{
+ const x=await setup(t);await seed(x.a);await x.a.synchronize();
+ await add(x.a,movement("synthetic-existing-append",1000));await x.a.synchronize();
+ const a=await x.open({indexedDB:new IDBFactory()});await a.synchronize();
+ await x.a.changeCashMovement({id:"synthetic-existing-append",patch:{amount:3000},expectedGeneration:(await x.a.view(asOf)).generation,asOf});await x.a.synchronize();
+ await add(a,movement("synthetic-another-append",2000));const before=await a.view(asOf);
+ const p=await a.previewSyncReconciliation({asOf});assert.equal(p.status,"manual_review");assert.equal(p.applyAllowed,false);assert.equal(p.proposedDigest,null);assert.deepEqual(await a.view(asOf),before);
+});
+test("F5.3.4b: independently added matching ID is not treated as a verified receipt",async t=>{
+ const x=await setup(t);await seed(x.a);await x.a.synchronize();
+ const a=await x.open({indexedDB:new IDBFactory()});await a.synchronize();
+ await add(x.a,movement("synthetic-matching-append",1000));await x.a.synchronize();
+ await add(a,movement("synthetic-matching-append",1000));
+ const before=await a.view(asOf),p=await a.previewSyncReconciliation({asOf});
+ assert.equal(p.status,"manual_review");assert.equal(p.reason,"duplicate_operation");assert.equal(p.applyAllowed,false);assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),2);
+});
+test("F5.3.4b: no common confirmed base does not offer a reconciliation",async t=>{
+ const x=await setup(t);await seed(x.a);
+ const p=await x.a.previewSyncReconciliation({asOf});assert.equal(p.status,"manual_review");assert.equal(p.reason,"common_base_required");assert.equal(p.applyAllowed,false);assert.equal(count(x.d),0);
+});
