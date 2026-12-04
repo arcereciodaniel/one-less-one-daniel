@@ -457,3 +457,15 @@ test("F5.3.3: encrypted service remains online-authorized and fails closed on in
  x.actor(null);await assert.rejects(x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock")}),/authorization/);
  x.actor("daniel");assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,100000);
 });
+
+test("F5.3.4a: authorized application exposes conflict review without changing financial state",async t=>{
+ const x=await setup(t),a=await x.open({indexedDB:new IDBFactory(),encryptedCache:encryptedOptions("create")});
+ await seed(x.a);await x.a.synchronize();await a.synchronize();
+ await add(x.a,movement("synthetic-remote-conflict",1000));await x.a.synchronize();
+ await add(a,movement("synthetic-local-conflict",2000));assert.equal((await a.synchronize()).status,"conflict");
+ const before=await a.view(asOf),report=await a.reviewSyncConflict();
+ assert.equal(report.status,"review_required");assert.equal(report.readOnly,true);assert.equal(report.mergeAllowed,false);
+ assert.deepEqual(report.movements.map(m=>[m.id,m.status]),[["synthetic-local-conflict","local_only"],["synthetic-remote-conflict","remote_only"]]);
+ assert.deepEqual(await a.view(asOf),before);assert.equal(count(x.d),2);
+ x.actor("glory");await assert.rejects(a.reviewSyncConflict(),/authorization/);
+});
