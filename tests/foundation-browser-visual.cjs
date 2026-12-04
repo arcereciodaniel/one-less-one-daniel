@@ -75,7 +75,7 @@ for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{wid
 }
 test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
- const allowed=new Set(["/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
   if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Isolated financial rehearsal</title>"});
@@ -103,7 +103,7 @@ test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encryp
 test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only financial view and session lock",async t=>{
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
@@ -127,6 +127,9 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator('[data-profile-module="projects"]').check();await page.waitForFunction(()=>!document.querySelector('#nav [data-view="projects"]').hidden);
  await page.locator("#modulesDialog [data-close]").click();
  assert.equal(await page.locator("#nav").evaluate(n=>n.lastElementChild.id),"manageModulesBtn");
+ await page.locator('#nav [data-view="movements"]').click();await page.locator("#profileContent table").waitFor({state:"visible"});assert.match(await page.locator("#profileContent").innerText(),/Equivalente histórico CRC/);assert.equal(await page.locator("#profileContent tbody tr").count(),2);
+ await page.locator('#nav [data-view="plan"]').click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Asignación registrada"));assert.equal(await page.locator("#profileContent tbody tr").count(),2);
+ await page.locator('#nav [data-view="projects"]').click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Sin registros para mostrar"));
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).generation),1);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");

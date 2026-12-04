@@ -5,6 +5,7 @@ import {createTransport,syncOnce} from "../../../../src/foundation/local/sync-en
 import {createFinancialEngine} from "../engine/financial-engine.mjs";
 import {auditFinancialLedger,recordedCRC} from "../engine/financial-audit.mjs";
 import {createProfileContext,resolveProfilePreferences} from "../profile/profile-context.mjs";
+import {moduleReadModel} from "./module-read-model.mjs";
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 const obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
 const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
@@ -31,13 +32,15 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
  function lock(){closed=true;cache.close()}
  async function state(){await authorized();const s=await cache.load();await authorized();return s}
  function summary(s){return {profile,scope,generation:s.generation,revision:s.revision,pending:!!s.pending,queued:!!s.queued,empty:working(s)===null}}
- async function view(asOf,preferences={}){
+ async function view(asOf,preferences={},requestedModule="dashboard"){
   const s=await state(),raw=working(s);
   const actor=await authorize();await authorized();
   const context=createProfileContext({actor,scope});check(context.profile===profile,"Lab authorization required");
   if(raw===null)return {...summary(s),financial:null,configuration:resolveProfilePreferences({context,ledger:{settings:{}},preferences}),displayRate:null};
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
-  const result={...summary(s),configuration:resolveProfilePreferences({context,ledger,preferences}),displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
+  const configuration=resolveProfilePreferences({context,ledger,preferences});
+  const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule}):null;
+  const result={...summary(s),configuration,moduleView,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
  // Exact source bytes, explicit empty-cache rehearsal only. No automatic migration.

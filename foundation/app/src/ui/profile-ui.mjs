@@ -12,7 +12,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  let closed=false,busy=false,active="dashboard",snapshot=null,current=null;
  const controller=new AbortController(),signal=controller.signal;
  const text=(id,value)=>{get("#"+id).textContent=value};
- function clear(){snapshot=null;current=null;body.replaceChildren();if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
+ function clear(){snapshot=null;current=null;body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
  function lock(){if(closed)return;closed=true;controller.abort();prefs.close();app.lock();clear()}
  const listen=(el,event,fn)=>el.addEventListener(event,fn,{signal});
  function card(label,value){
@@ -42,12 +42,25 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   if(active==="dashboard"){
    body.append(card("Saldo operativo hoy",snapshot.financial?amount(snapshot.financial.operatingBalance.status==="review_required"?null:snapshot.financial.operatingBalance.evidenceCRC):"—"));
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
+  }else if(snapshot.moduleView){
+   const model=snapshot.moduleView,section=document.createElement("section");section.className="card table-card";
+   const head=document.createElement("div");head.className="table-head";
+   const h=document.createElement("strong");h.textContent=model.title+" · Consulta";head.append(h);
+   const count=document.createElement("span");count.className="muted";count.textContent=model.rows.length+" de "+model.total;head.append(count);section.append(head);
+   const wrap=document.createElement("div");wrap.className="table-wrap";
+   const table=document.createElement("table"),thead=document.createElement("thead"),tr=document.createElement("tr");
+   for(const column of model.columns){const th=document.createElement("th");th.scope="col";th.textContent=column;tr.append(th)}thead.append(tr);table.append(thead);
+   const tbody=document.createElement("tbody");
+   for(const row of model.rows){const tr=document.createElement("tr");for(const value of row){const td=document.createElement("td");if(value&&typeof value==="object"){td.className="num";td.textContent=new Intl.NumberFormat("es-CR",{style:"currency",currency:value.currency}).format(value.amount)}else td.textContent=value===null?"—":String(value);tr.append(td)}tbody.append(tr)}
+   table.append(tbody);wrap.append(table);section.append(wrap);body.append(section);
+   const note=document.createElement("p");note.className="muted";note.textContent=model.note;body.append(note);
+   if(!model.rows.length){const empty=document.createElement("p");empty.className="empty";empty.textContent="Sin registros para mostrar.";body.append(empty)}
   }else{
-   const p=document.createElement("p");p.className="muted";p.textContent="Módulo pendiente de integración en Lab. No se modificará información financiera.";body.append(p);
+   const p=document.createElement("p");p.className="muted";p.textContent="Sin datos disponibles para este módulo.";body.append(p);
   }
  }
  async function refresh(){
-  const p=await prefs.load(),v=await app.view(asOf,p);
+  const p=await prefs.load(),v=await app.view(asOf,p,active);
   if(closed)return;
   if(v.profile!==profile||v.scope!=="lab")throw Error("Profile mismatch");
   current=p;snapshot=v;render();
