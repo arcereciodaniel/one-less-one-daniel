@@ -120,6 +120,13 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
   };await window.mount("daniel",true);
  },{origin,date,ledger:fixture()});
  assert.match(await page.locator("#profileContent").innerText(),/395/);
+ await page.getByRole("heading",{name:"Evolución del saldo operativo"}).waitFor();
+ await page.getByRole("heading",{name:"Ritmo de gasto"}).waitFor();
+ const points=page.locator('svg[aria-label="Evolución del saldo operativo real"] circle');
+ assert((await points.count())>=1);
+ await points.last().focus();
+ assert.match(await page.locator('svg[aria-label="Evolución del saldo operativo real"]').locator("..").getByRole("status").innerText(),/2026-12-03/);
+
  assert.equal(await page.locator('#nav [data-view="shared"]').isVisible(),true);
  await page.locator('[data-theme-choice="dark"]').click();await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
  await page.locator('[data-display-currency="USD"]').click();await page.waitForFunction(()=>document.querySelector('[data-display-currency="USD"]').classList.contains("active"));
