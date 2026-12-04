@@ -62,6 +62,42 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
     save.onclick=()=>change(false);del.onclick=()=>change(true);section.append(line)}
    body.append(section)}
  }
+ function renderBudgetForm(){
+  const model=snapshot.budgetForm;if(!model)return;
+  const box=el("section",undefined,"card"),form=el("form"),grid=el("div",undefined,"form-grid");
+  box.append(el("h2","Planificar"),form);form.append(grid);
+  const field=(parent,id,label,tag)=>{const w=el("div",undefined,"field"),l=el("label",label),n=el(tag);n.id=id;l.htmlFor=id;w.append(l,n);parent.append(w);return n};
+  const opt=(s,v,label)=>{const o=el("option",label);o.value=v;s.append(o)};
+  const p=field(grid,"budget-period","Período","select"),c=field(grid,"budget-category","Categoría","select"),v=field(grid,"budget-amount","Monto","input"),cur=field(grid,"budget-currency","Moneda","select");
+  v.type="number";v.min="0";v.step=".01";v.required=true;opt(cur,"CRC","CRC");opt(cur,"USD","USD");
+  for(const row of model.periods)opt(p,row.key,row.budgetMonth+" · Q"+row.fortnight+" · "+row.date);
+  const current=model.periods.filter(x=>x.budgetMonth===asOf.slice(0,7)&&x.date<=asOf).sort((a,b)=>b.date.localeCompare(a.date))[0];if(current)p.value=current.key;
+  const metrics=el("div",undefined,"muted"),notice=el("p","","muted"),save=el("button","Guardar asignación","btn");save.type="submit";notice.setAttribute("role","status");form.append(metrics,save,notice);
+  const generation=snapshot.generation;
+  function selected(){return model.rows.find(r=>r.period===p.value&&r.categoryId===c.value)}
+  function show(){const r=selected();v.value=r?.amount??"";cur.value=r?.currency||"CRC";save.disabled=!r?.editable||model.review;
+   metrics.textContent="Real: "+amount(r?.actualCRC)+" · Disponible: "+amount(r?.remainingCRC)+(r?.editable?"":" · Solo consulta");
+  }
+  function fill(){const prev=c.value;c.replaceChildren();for(const row of model.rows.filter(r=>r.period===p.value)){const item=model.categories.find(x=>x.id===row.categoryId);if(item)opt(c,item.id,item.name+" · "+item.type)}if([...c.options].some(o=>o.value===prev))c.value=prev;show()}
+  p.onchange=fill;c.onchange=show;fill();
+  async function commit(command,msg,button){
+   if(busy||closed)return;busy=true;button.disabled=true;
+   try{await app.budgetCommand({command,expectedGeneration:generation,asOf});await refresh()}
+   catch(e){if(/authorization|locked/i.test(e.message))lock();else msg.textContent="No se guardó: "+e.message}
+   finally{busy=false;button.disabled=false}
+  }
+  form.onsubmit=e=>{e.preventDefault();if(v.value==="")return;commit({kind:"assign",period:p.value,categoryId:c.value,amount:Number(v.value),currency:cur.value},notice,save)};
+  box.append(el("p",model.note,"muted"));body.append(box);
+  const details=el("details",undefined,"card");details.append(el("summary","Categorías"));
+  const newForm=el("form"),g=el("div",undefined,"form-grid");newForm.append(g);
+  const name=field(g,"category-name","Nombre","input"),type=field(g,"category-type","Tipo","select");name.required=true;name.maxLength=100;opt(type,"Gasto","Gasto");opt(type,"Ingreso","Ingreso");
+  const add=el("button","Agregar categoría","btn"),msg=el("p","","muted");add.type="submit";newForm.append(add,msg);newForm.onsubmit=e=>{e.preventDefault();commit({kind:"createCategory",id:crypto.randomUUID(),name:name.value,type:type.value},msg,add)};details.append(newForm);
+  for(const cat of model.categories){const line=el("div",undefined,"form-grid");line.append(el("span",cat.name+" · "+cat.type+(cat.active?"":" · Archivada")));
+   if(cat.manageable&&cat.active){const input=el("input");input.value=cat.name;input.setAttribute("aria-label","Nombre "+cat.id);const rename=el("button","Renombrar","btn secondary"),archive=el("button","Archivar","btn secondary"),note=el("span","","muted");
+    rename.onclick=()=>commit({kind:"renameCategory",categoryId:cat.id,name:input.value},note,rename);archive.onclick=()=>{if(document.defaultView.confirm("¿Archivar esta categoría sin referencias?"))commit({kind:"archiveCategory",categoryId:cat.id},note,archive)};line.append(input,rename,archive,note)}
+   details.append(line)}
+  body.append(details);
+ }
  function render(){
   if(closed)return;
   const cfg=snapshot.configuration;
@@ -86,6 +122,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
    if(active==="movements")renderCashForm();
+   if(active==="plan")renderBudgetForm();
    const model=snapshot.moduleView,section=document.createElement("section");section.className="card table-card";
    const head=document.createElement("div");head.className="table-head";
    const h=document.createElement("strong");h.textContent=model.title+" · Consulta";head.append(h);

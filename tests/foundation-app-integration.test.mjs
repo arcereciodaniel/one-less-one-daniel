@@ -111,3 +111,38 @@ test("F5.2.1: monthly chart shows planned versus audited actual and keeps cash f
  const x=await setup(t);await seed(x.a);await add(x.a,movement());const v=await x.a.view(asOf);
  assert.equal(v.dashboard.month,"2026-12");assert.deepEqual(v.dashboard.budget,[{name:"Food",plan:20000,actual:1000}]);assert.deepEqual(v.dashboard.flow,{income:0,outflow:1000});
 });
+
+test("F5.2.2: manual budget allocation changes remaining but not historical spend or operating balance",async t=>{
+ const x=await setup(t);await seed(x.a);await add(x.a,{...movement("synthetic-budget-0001",10),currency:"USD",fxDate:asOf,fxBuy:480,fxSell:500});
+ let v=await x.a.view(asOf,{},"plan");assert.equal(v.budgetForm.rows[0].remainingCRC,15000);
+ const gen=v.generation;await x.a.budgetCommand({command:{kind:"assign",period:"p",categoryId:"food",amount:60,currency:"USD"},expectedGeneration:gen,asOf});
+ v=await x.a.view(asOf,{},"plan");assert.equal(v.financial.operatingBalance.evidenceCRC,95000);assert.deepEqual(v.budgetForm.rows[0],{period:"p",categoryId:"food",amount:60,currency:"USD",planCRC:30600,actualCRC:5000,remainingCRC:25600,editable:true});
+ await assert.rejects(x.a.budgetCommand({command:{kind:"assign",period:"p",categoryId:"food",amount:20,currency:"CRC"},expectedGeneration:gen,asOf}),/changed/);
+ const password="synthetic budget backup phrase",p=await x.a.prepareBackup({password,expectedGeneration:v.generation}),r=await backup.verifyFile({file:new File([p.text],p.id),password,profile:"daniel",scope:"lab",expectedId:p.id}),l=JSON.parse(r.raw);
+ assert.equal(l.periods[0].date,"2026-11-28");assert.equal(l.movements[0].fxSell,500);assert.equal(l.foundationBudgetAudit[0].before.amount,20000);
+ assert.equal((await x.a.synchronize()).status,"synced");
+});
+test("F5.2.2: historical and automatically scheduled allocations cannot be overwritten",async t=>{
+ const x=await setup(t),l=fixture();l.periods[0].budgetMonth="2026-11";l.periods.push({...l.periods[0],key:"next",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,categoryBudgetSources:{food:"auto"}});
+ await seed(x.a,JSON.stringify(l));const v=await x.a.view(asOf,{},"plan");
+ for(const period of ["p","next"])await assert.rejects(x.a.budgetCommand({command:{kind:"assign",period,categoryId:"food",amount:5,currency:"CRC"},expectedGeneration:v.generation,asOf}),/Only manual/);
+ assert.equal((await x.a.view(asOf)).generation,v.generation);
+});
+test("F5.2.2: category creation, rename and archive are scoped and preserve references",async t=>{
+ const x=await setup(t);await seed(x.a);const id="synthetic-category-01",cmd=async command=>x.a.budgetCommand({command,expectedGeneration:(await x.a.view(asOf)).generation,asOf});
+ await cmd({kind:"createCategory",id,name:"Transporte",type:"Gasto"});
+ await assert.rejects(cmd({kind:"createCategory",id:"synthetic-category-02",name:"transporte",type:"Gasto"}),/already exists/);
+ await cmd({kind:"renameCategory",categoryId:id,name:"Viajes"});
+ await cmd({kind:"assign",period:"p",categoryId:id,amount:1000,currency:"CRC"});
+ await assert.rejects(cmd({kind:"archiveCategory",categoryId:id}),/references/);
+ await assert.rejects(cmd({kind:"renameCategory",categoryId:"food",name:"Changed"}),/references/);
+ const unused="synthetic-category-03";await cmd({kind:"createCategory",id:unused,name:"Temporal",type:"Ingreso"});await cmd({kind:"archiveCategory",categoryId:unused});
+ const v=await x.a.view(asOf,{},"plan");assert.equal(v.budgetForm.categories.find(c=>c.id===unused).active,false);
+ x.actor("glory");await assert.rejects(cmd({kind:"assign",period:"p",categoryId:id,amount:0,currency:"CRC"}),/authorization/);
+ const g=await x.open({profile:"glory"});assert((await g.view(asOf)).empty);
+});
+test("F5.2.2: unassigned and missing current USD rates do not create invented availability",async t=>{
+ const x=await setup(t),l=fixture();delete l.settings.fxSell;l.periods[0].categoryBudgetCurrencies={food:"USD"};
+ await seed(x.a,JSON.stringify(l));const v=await x.a.view(asOf,{},"plan");assert.equal(v.budgetForm.rows[0].planCRC,null);assert.equal(v.budgetForm.rows[0].remainingCRC,null);
+ await assert.rejects(x.a.budgetCommand({command:{kind:"assign",period:"p",categoryId:"food",amount:20,currency:"USD"},expectedGeneration:v.generation,asOf}),/FX requires review/);
+});

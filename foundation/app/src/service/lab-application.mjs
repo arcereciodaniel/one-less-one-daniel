@@ -57,6 +57,42 @@ function dashboardReadModel(ledger,engine,audit,asOf){
  return {month,budget:rows,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",flowNote:"Movimientos del mes; excluye transferencias de reservas y compras financiadas."};
 }
 
+
+const budgetKey=p=>p.key||p.quarter+"-"+p.n;
+const monthOK=s=>typeof s==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+const validMoney=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=Number.MAX_SAFE_INTEGER/100&&Math.abs(v*100-Math.round(v*100))<0.00001;
+const manualCategory=c=>["Ingreso","Gasto"].includes(c.type)&&c.active!==false&&c.budgetable!==false&&!c.incomeConfig?.projectAutomatically;
+function manualAssignment(p,c,asOf){
+ return manualCategory(c)&&monthOK(p.budgetMonth)&&p.budgetMonth>=asOf.slice(0,7)&&dateOK(p.date)&&[1,2].includes(Number(p.fortnight))&&(!p.categoryBudgetSources?.[c.id]||p.categoryBudgetSources[c.id]==="manual")&&!p.categoryBudgetScheduledDates?.[c.id]?.length;
+}
+function explicitPlanCRC(ledger,amount,currency,type){
+ if(!validMoney(amount)||!["CRC","USD"].includes(currency))return null;
+ if(currency==="CRC"||amount===0)return amount;
+ const b=Number(ledger.settings.fxBuy),s=Number(ledger.settings.fxSell);
+ if(!Number.isFinite(b)||!Number.isFinite(s)||!(b>0)||s<b)return null;
+ const n=amount*(type==="Ingreso"?b:s);return Number.isFinite(n)&&n<=Number.MAX_SAFE_INTEGER/100?n:null;
+}
+function categoryUnused(ledger,c){
+ // Preserve category identity, historical labels, and links; do not assume
+ // that an unfamiliar nested field is safe to rewrite.
+ const hasKey=(v,id)=>v&&typeof v==="object"&&(Object.hasOwn(v,id)||Object.values(v).some(x=>hasKey(x,id)));
+ return !Object.entries(ledger).some(([k,v])=>["categories","foundationBudgetAudit"].includes(k)?false:refers(v,c.id)||hasKey(v,c.id)||refers(v,c.name));
+}
+function budgetReadModel(ledger,audit,asOf){
+ const actual=audit.budget.actualCRC,actualByKey=new Map((actual||[]).map(x=>[JSON.stringify([x.period,x.categoryId]),x.amountCRC]));
+ const categories=ledger.categories.filter(c=>["Ingreso","Gasto","Pago deuda"].includes(c.type));
+ const periods=ledger.periods.filter(p=>dateOK(p.date)&&monthOK(p.budgetMonth)).map(p=>({key:budgetKey(p),date:p.date,budgetMonth:p.budgetMonth,fortnight:p.fortnight}));
+ const rows=[];
+ for(const p of ledger.periods.filter(p=>dateOK(p.date)&&monthOK(p.budgetMonth)))for(const c of categories){
+  const has=Object.hasOwn(p.categoryBudgets||{},c.id),spent=c.type==="Ingreso"||actual===null?null:actualByKey.get(JSON.stringify([budgetKey(p),c.id]))||0;
+  if(!has&&c.active===false&&!spent)continue;
+  const currency=p.categoryBudgetCurrencies?.[c.id]||"CRC",amount=has?p.categoryBudgets[c.id]:null;
+  const plan=has?explicitPlanCRC(ledger,Number(amount),currency,c.type):null;
+  rows.push({period:budgetKey(p),categoryId:c.id,amount,currency,planCRC:plan,actualCRC:spent,remainingCRC:plan!==null&&spent!==null?plan-spent:null,editable:manualAssignment(p,c,asOf)});
+ }
+ return {periods,categories:categories.map(c=>({id:c.id,name:c.name,type:c.type,active:c.active!==false,manageable:c.foundationCategory===true&&categoryUnused(ledger,c)})),rows,review:audit.budget.status==="review_required",note:"Disponible de la asignación, no saldo de efectivo. Plan USD a tasa actual explícita; gasto a tasa histórica. Ingresos aún sin ejecución auditada."};
+}
+
 export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,clock=()=>new Date().toISOString()}={}){
  const u=new URL(origin),p=new URL(productionOrigin);
  check(scope==="lab"&&["daniel","glory"].includes(profile)&&u.origin===origin&&p.origin===productionOrigin&&u.protocol==="https:"&&p.protocol==="https:"&&u.hostname!==p.hostname,"Lab identity required");
@@ -81,7 +117,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
   const configuration=resolveProfilePreferences({context,ledger,preferences});
   const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule}):null;
-  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
+  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
  // Exact source bytes, explicit empty-cache rehearsal only. No automatic migration.
@@ -148,6 +184,47 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
   return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
  }
+ async function budgetCommand({command,expectedGeneration,asOf}={}){
+  check(obj(command)&&dateOK(asOf),"Invalid budget command");
+  const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
+  const ledger=parse(working(s)),before=auditFinancialLedger({ledger,asOf});requireAudit(ledger,asOf);
+  const at=clock();check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
+  let entry;
+  if(command.kind==="assign"){
+   check(Object.keys(command).every(k=>["kind","period","categoryId","amount","currency"].includes(k)),"Unsupported assignment fields");
+   const ps=ledger.periods.filter(p=>budgetKey(p)===command.period),cs=ledger.categories.filter(c=>c.id===command.categoryId);
+   check(ps.length===1&&cs.length===1&&manualAssignment(ps[0],cs[0],asOf),"Only manual current or future ordinary assignments can be edited");
+   const p=ps[0],c=cs[0],id=c.id;
+   check(validMoney(command.amount)&&["CRC","USD"].includes(command.currency)&&explicitPlanCRC(ledger,command.amount,command.currency,c.type)!==null,"Invalid assignment or current FX requires review");
+   for(const k of ["categoryBudgets","categoryBudgetCurrencies","categoryBudgetSources"])check(p[k]===undefined||obj(p[k]),"Invalid budget mapping");
+   entry={kind:"assign",period:command.period,categoryId:id,at,before:{amount:p.categoryBudgets?.[id]??null,currency:p.categoryBudgetCurrencies?.[id]??null,source:p.categoryBudgetSources?.[id]??null},after:{amount:command.amount,currency:command.currency,source:"manual"}};
+   p.categoryBudgets={...p.categoryBudgets,[id]:command.amount};p.categoryBudgetCurrencies={...p.categoryBudgetCurrencies,[id]:command.currency};p.categoryBudgetSources={...p.categoryBudgetSources,[id]:"manual"};
+  }else if(command.kind==="createCategory"){
+   check(Object.keys(command).every(k=>["kind","id","name","type"].includes(k))&&typeof command.id==="string"&&/^[A-Za-z0-9_-]{16,80}$/.test(command.id)&&["Ingreso","Gasto"].includes(command.type),"Invalid category identity or type");
+   const name=typeof command.name==="string"?command.name.trim():"";
+   check(name.length>0&&name.length<=100&&!ledger.categories.some(c=>c.id===command.id||String(c.name).trim().toLocaleLowerCase("es")===name.toLocaleLowerCase("es")),"Category name or ID already exists or invalid");
+   const c={id:command.id,name,type:command.type,active:true,budgetable:true,foundationCategory:true};
+   if(c.type==="Ingreso")c.incomeConfig={projectAutomatically:false};
+   ledger.categories.push(c);entry={kind:"createCategory",categoryId:c.id,at,before:null,after:c};
+  }else if(command.kind==="archiveCategory"||command.kind==="renameCategory"){
+   check(Object.keys(command).every(k=>["kind","categoryId","name"].includes(k)),"Unsupported category fields");
+   const matches=ledger.categories.filter(c=>c.id===command.categoryId),c=matches[0];
+   check(matches.length===1&&c.foundationCategory===true&&manualCategory(c)&&categoryUnused(ledger,c),"Category has historical or specialized references; review required");
+   const old=structuredClone(c);
+   if(command.kind==="archiveCategory")c.active=false;
+   else{const name=typeof command.name==="string"?command.name.trim():"";check(name.length>0&&name.length<=100&&!ledger.categories.some(x=>x!==c&&String(x.name).trim().toLocaleLowerCase("es")===name.toLocaleLowerCase("es")),"Category name already exists or invalid");c.name=name}
+   entry={kind:command.kind,categoryId:c.id,at,before:old,after:c};
+  }else throw Error("Unsupported budget command");
+  if(ledger.foundationBudgetAudit===undefined)ledger.foundationBudgetAudit=[];
+  check(Array.isArray(ledger.foundationBudgetAudit),"Invalid budget audit");
+  ledger.foundationBudgetAudit.push(entry);
+  requireAudit(ledger,asOf);
+  const after=auditFinancialLedger({ledger,asOf});
+  check(before.operatingBalance.evidenceCRC===after.operatingBalance.evidenceCRC&&JSON.stringify(before.budget.actualCRC)===JSON.stringify(after.budget.actualCRC),"Budget edit changed financial history");
+  await authorized();
+  const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
+  return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
+ }
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
  // Export is not proof of storage; verification checks the actual selected file.
@@ -166,5 +243,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,synchronize,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,synchronize,prepareBackup,verifyBackup,lock});
 }

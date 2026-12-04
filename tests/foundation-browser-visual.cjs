@@ -138,6 +138,11 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"Eliminar",exact:true}).click();await page.waitForFunction(()=>!document.querySelector("#profileContent").innerText.includes("Synthetic UI expense"));
  await page.locator('#nav [data-view="dashboard"]').click();await page.getByText("Presupuesto vs. real · 2026-12",{exact:true}).waitFor();assert.match(await page.locator("#profileContent").innerText(),/Flujo de movimientos/);
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),395000);
+ await page.locator('#nav [data-view="plan"]').click();await page.locator("#budget-amount").fill("25000");await page.getByRole("button",{name:"Guardar asignación"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"plan")).budgetForm.rows.find(r=>r.categoryId==="food").amount===25000);
+ await page.getByText("Categorías",{exact:true}).click();await page.locator("#category-name").fill("Transporte prueba");await page.getByRole("button",{name:"Agregar categoría"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"plan")).budgetForm.categories.some(c=>c.name==="Transporte prueba"));
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),395000);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
  // Fresh shell for the other authenticated profile, same browser storage.
