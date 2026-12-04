@@ -158,6 +158,52 @@ function budgetReadModel(ledger,audit,asOf){
  return {periods,categories:categories.map(c=>({id:c.id,name:c.name,type:c.type,active:c.active!==false,manageable:c.foundationCategory===true&&categoryUnused(ledger,c)})),rows,review:audit.budget.status==="review_required",note:"Disponible de la asignación, no saldo de efectivo. Plan USD a tasa actual explícita; gasto a tasa histórica. Ingresos aún sin ejecución auditada."};
 }
 
+
+// F5.3.4b: deliberately narrow, read-only preview for independent ordinary
+// append operations. Existing history and all other domains must be identical.
+const sameJson=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const fingerprint=async raw=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw))),b=>b.toString(16).padStart(2,"0")).join("");
+function appendReconciliation(base,local,remote,asOf){
+ const deny=reason=>({status:"manual_review",reason});
+ const other=x=>Object.fromEntries(Object.entries(x).filter(([k])=>k!=="movements"&&k!=="movementSeq"));
+ if(!sameJson(other(base),other(local))||!sameJson(other(base),other(remote)))return deny("other_domains_changed");
+ if(!local.movements.slice(0,base.movements.length).every((m,i)=>sameJson(m,base.movements[i]))||local.movements.length<base.movements.length||
+    !remote.movements.slice(0,base.movements.length).every((m,i)=>sameJson(m,base.movements[i]))||remote.movements.length<base.movements.length)return deny("history_changed");
+ const ids=new Set();let seq=base.movementSeq??0;
+ if(!Number.isSafeInteger(seq)||seq<0)return deny("sequence");
+ for(const m of base.movements){
+  if(typeof m.id!=="string"||!m.id||ids.has(m.id)||!Number.isSafeInteger(m.seq??0)||(m.seq??0)<0)return deny("identity_or_sequence");
+  ids.add(m.id);seq=Math.max(seq,m.seq??0);
+ }
+ const left=local.movements.slice(base.movements.length),right=remote.movements.slice(base.movements.length);
+ if(!left.length||!right.length)return deny("independent_appends_required");
+ const allowed=["id","date","type","amount","currency","categoryId","period","description","account","paymentMethod","fxBuy","fxSell","fxRef","fxDate","splits"];
+ try{
+  for(const [ledger,added] of [[local,left],[remote,right]]){
+   let n=seq;
+   for(const m of added){
+    if(ids.has(m.id)||usedOperationId(base,m.id))return deny("duplicate_operation");
+    ids.add(m.id);
+    if(m.foundationOrdinary!==true||m.debtId!==""||m.debt!==""||m.financedDebtId!==""||!Array.isArray(m.splits)||m.splits.length||
+      !Object.keys(m).every(k=>allowed.includes(k)||["seq","createdAt","category","quarter","debtId","debt","financedDebtId","foundationOrdinary"].includes(k)))return deny("unsupported_movement");
+    if(n>=Number.MAX_SAFE_INTEGER||m.seq!==++n||typeof m.createdAt!=="string"||!Number.isFinite(Date.parse(m.createdAt))||new Date(m.createdAt).toISOString()!==m.createdAt)return deny("sequence_or_timestamp");
+    const input=Object.fromEntries(Object.entries(m).filter(([k])=>allowed.includes(k)&&k!=="splits"));
+    const meta=validateCash(base,input,asOf);
+    if(m.category!==meta.category||m.quarter!==meta.quarter)return deny("attribution_changed");
+   }
+   if(ledger.movementSeq!==n)return deny("sequence");
+  }
+  const merged=structuredClone(remote);let n=remote.movementSeq;
+  for(const m of left){if(n>=Number.MAX_SAFE_INTEGER)return deny("sequence");merged.movements.push({...structuredClone(m),seq:++n})}
+  merged.movementSeq=n;
+  for(const x of [base,local,remote,merged])requireAudit(x,asOf);
+  const balance=x=>auditFinancialLedger({ledger:x,asOf}).operatingBalance.evidenceCRC;
+  const baseCRC=balance(base),localCRC=balance(local),remoteCRC=balance(remote),proposedCRC=balance(merged);
+  if(![baseCRC,localCRC,remoteCRC,proposedCRC].every(Number.isFinite)||Math.abs(proposedCRC-(localCRC+remoteCRC-baseCRC))>0.005)return deny("balance_mismatch");
+  return {status:"preview_ready",raw:JSON.stringify(merged),baseCRC,localCRC,remoteCRC,proposedCRC,localIds:left.map(m=>m.id),remoteIds:right.map(m=>m.id)};
+ }catch{return deny("financial_validation")}
+}
+
 export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,encryptedCache,clock=()=>new Date().toISOString()}={}){
  const u=new URL(origin),p=new URL(productionOrigin);
  check(scope==="lab"&&["daniel","glory"].includes(profile)&&u.origin===origin&&p.origin===productionOrigin&&u.protocol==="https:"&&p.protocol==="https:"&&u.hostname!==p.hostname,"Lab identity required");
@@ -358,6 +404,20 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(Number.isFinite(base),"Operating balance requires review");
   await authorized();return {asOf,generation:s.generation,baseCRC:base,incomeCRC:income,expenseCRC:expense,scenarioCRC:base+income-expense,persisted:false};
  }
+ async function previewSyncReconciliation({asOf}={}){
+  check(dateOK(asOf),"Valid reconciliation date required");
+  const s=await state(),identity={generation:s.generation,baseRevision:s.revision,readOnly:true,applyAllowed:false};
+  if(!s.pending||!s.confirmed)return {...identity,status:"manual_review",reason:"common_base_required"};
+  const remote=await transport.pull();await authorized();
+  if(!remote||remote.revision<=s.revision)return {...identity,status:"manual_review",reason:"newer_remote_required"};
+  const proposal=appendReconciliation(parse(s.confirmed),parse(working(s)),parse(remote.raw),asOf);
+  const raw=proposal.raw;delete proposal.raw;
+  const proposedDigest=raw===undefined?null:await fingerprint(raw);
+  const latest=await state();
+  check(sameJson(s,latest),"Local ledger changed; refresh first");
+  await authorized();
+  return {...identity,...proposal,remoteRevision:remote.revision,remoteDigest:remote.sha256,proposedDigest,receiptUnresolved:s.pending.inFlight,asOf};
+ }
  async function reviewSyncConflict(){await authorized();const result=await inspectSyncConflict({cache,transport});await authorized();return result}
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
@@ -377,5 +437,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,reviewSyncConflict,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,reviewSyncConflict,previewSyncReconciliation,prepareBackup,verifyBackup,lock});
 }
