@@ -678,3 +678,19 @@ test("Foundation Lab: historical uncertainty is a gap, not a projected or zero b
  await seed(x.a,JSON.stringify(data));const d=(await x.a.view(asOf)).dashboard;
  assert(d.liquidity.every(p=>p.balanceCRC===null));assert.equal(d.pace.consumedRatio,null);assert.equal(d.budgetRemaining,null);
 });
+
+test("Foundation Lab: available estimate uses financial horizon, per-category floor and no future income",async t=>{
+ const x=await setup(t),data=fixture();
+ data.settings.payDays={first:14,second:28};
+ data.periods.push({key:"q2",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,quarter:"2026-T4",opening:null,categoryBudgets:{food:30000}});
+ await seed(x.a,JSON.stringify(data));await add(x.a,movement("synthetic-over-budget",25000));
+ const v=await x.a.view(asOf),a=v.dashboard.available;
+ assert.equal(a.status,"estimated");assert.equal(a.horizon,"2026-12-27");assert.equal(a.balanceCRC,75000);
+ assert.equal(a.pendingCRC,30000);assert.equal(a.availableCRC,45000);assert.equal(a.includesFutureIncome,false);
+ assert.deepEqual(a.rows.map(r=>r.pendingCRC),[0,30000]);assert.equal(v.generation,2);assert.equal(count(x.d),0);
+});
+test("Foundation Lab: incomplete cycle withholds available estimate without changing balance",async t=>{
+ const x=await setup(t);await seed(x.a);const d=await x.a.view(asOf);
+ assert.equal(d.dashboard.available.availableCRC,null);assert.equal(d.dashboard.available.reason,"calendar_incomplete");
+ assert.equal(d.financial.operatingBalance.evidenceCRC,100000);
+});
