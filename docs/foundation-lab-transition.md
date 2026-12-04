@@ -1,6 +1,6 @@
 # Foundation — transición del ensayo integrado al Lab privado
 
-Estado: desarrollo aislado; no autorización de despliegue ni de datos privados.
+Estado: usuario autorizó avanzar con un Lab real exclusivamente ficticio y gratuito; aún no existe acceso al proveedor ni autorización técnica de despliegue o importación privada.
 
 ## Qué existe
 
@@ -40,6 +40,10 @@ Propuesta, no provisión: Cloudflare Workers Free + D1 Free y OAuth web dedicado
 
 El transporte actual guarda una instantánea completa por revisión, máximo 2 MiB de entrada y 32 MiB acumulados de bytes de instantáneas por historial; no incluye sobrecarga SQLite/índices. El límite interno es deliberado, no una cuota de Cloudflare. Ejemplos teóricos con tamaño constante e historial vacío: 128 KiB permite 256 revisiones, 512 KiB permite 64, 1 MiB permite 32 y 2 MiB permite 16. La siguiente escritura fuera del límite responde 507 y conserva el borrador local. No borrar revisiones, aumentar el límite sin mediciones ni presentar una cantidad de días garantizada. Medir bytes de una copia privada solo después de autorización; resolver retención, historial y recuperación independiente antes del uso personal continuo.
 
-### Decisión necesaria
+### Alcance autorizado y acceso pendiente
 
 Autorizar explícitamente el alcance siguiente: preparar un Lab real aislado, únicamente datos ficticios, cuentas gratuitas y sin modificar ninguno de los dos sitios de producción. Todavía no autoriza importar datos, registrar gastos reales, activar facturación ni publicar una sustitución. Debe verificarse primero el acceso a la cuenta de proveedor y a la configuración OAuth mediante un método seguro; no solicitar secretos por chat. Si no existe acceso autorizado, entregar los pasos de configuración y detener la activación.
+
+## Preparación de cuenta — bloqueo actual
+
+El alcance fue aprobado en conversación el 4 de diciembre de 2026. No se encontró un conector Cloudflare disponible. No se ha verificado ni cambiado la cuenta. Revisar primero https://dash.cloudflare.com/ (Workers & Pages y D1 SQL Database), plan gratuito, inventario, subdominio workers.dev y orígenes de producción. No compartir credenciales. Nombres reservados propuestos, sujetos a verificar disponibilidad: `olo-foundation-lab` (Worker), `olo-foundation-lab-auth`, `olo-foundation-lab-daniel`, `olo-foundation-lab-glory` (D1). `scripts/foundation/prepare-lab-provisioning.cjs` valida inventario proporcionado por operador, genera SQL distinto por rol para bases vacías, nunca ejecuta comandos, ni acredita que el inventario sea auténtico. No utilizar una base de producción ni cambiar plan. Preparar Google Auth Platform solo tras confirmar el origen HTTPS exacto. El artefacto de despliegue real y su autorización técnica siguen pendientes; no conectar cuentas o ejecutar SQL hasta comprobar el inventario.
