@@ -3,7 +3,7 @@
 import {openProfilePreferences} from "../profile/ui-preferences.mjs";
 const names={dashboard:"Inicio",plan:"Presupuesto",movements:"Movimientos",debts:"Deudas",shared:"Cobros",capital:"Metas",projects:"Proyectos",future:"Futuro"};
 const optional=["debts","shared","capital","projects","future"];
-export async function mountProfileUI({document,app,profile,authorize,asOf,indexedDB}={}){
+export async function mountProfileUI({document,app,profile,authorize,asOf,indexedDB,security}={}){
  const root=document.querySelector("#olo-profile-lab");
  if(!root||typeof app?.view!=="function"||typeof app?.lock!=="function")throw Error("Dedicated Lab shell required");
  const get=s=>root.querySelector(s),all=s=>[...root.querySelectorAll(s)];
@@ -14,7 +14,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  const text=(id,value)=>{get("#"+id).textContent=value};
  function clear(){snapshot=null;current=null;movementQuery={};body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
  let unsubscribe=()=>{};
- function lock(){if(closed)return;closed=true;unsubscribe();controller.abort();clear();prefs.close();app.lock()}
+ function lock(){if(closed)return;closed=true;unsubscribe();controller.abort();revokeRecoveryUrl();recoveryFileId=null;recoveryGeneration=null;get("#labSecurityPanel")?.replaceChildren();clear();prefs.close();app.lock()}
  if(typeof app.onLock==="function")unsubscribe=app.onLock(lock);
  const listen=(el,event,fn)=>el.addEventListener(event,fn,{signal});
  function card(label,value){
@@ -235,6 +235,48 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   form.onsubmit=e=>{e.preventDefault();run({...Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value])),page:0})};clear.onclick=()=>run({});
   body.append(form);
  }
+ // Keep recovery controls in Settings, not the primary navigation.
+ let recoveryFileId=null,recoveryGeneration=null,recoveryUrl=null;
+ const revokeRecoveryUrl=()=>{if(recoveryUrl){document.defaultView.URL.revokeObjectURL(recoveryUrl);recoveryUrl=null}};
+ function securityPanel(){
+  if(!security)return;
+  const panel=get("#labSecurityPanel");if(!panel)return;
+  panel.hidden=false;panel.replaceChildren();
+  const heading=el("h3","Seguridad y sincronización"),note=el("p","","muted");note.setAttribute("role","status");panel.append(heading,note);
+  const button=(label,fn)=>{const b=el("button",label,"btn secondary");b.type="button";b.onclick=()=>run(fn);panel.append(b);return b};
+  async function run(fn){
+   if(closed||busy)return;
+   busy=true;for(const b of panel.querySelectorAll("button,input"))b.disabled=true;
+   try{const message=await fn();if(!closed){await refresh();note.textContent=message}}
+   catch(e){if(/authorization|locked/i.test(e.message))lock();else if(!closed)note.textContent="No se completó la operación. Tus datos se conservan."}
+   finally{busy=false;if(!closed)for(const b of panel.querySelectorAll("button,input"))b.disabled=false}
+  }
+  const statuses={synced:"Sincronización confirmada.",pending:"Hay cambios adicionales pendientes.",empty:"Todavía no hay datos en el servidor.",conflict:"Conflicto: revisá antes de sincronizar nuevamente.",accepted:"Confirmación recuperada.",superseded:"Operación desplazada. Revisión necesaria.",unresolved:"El servidor aún no confirma la operación.",queued_review_required:"Se conservan ambos borradores; revisión necesaria.",no_claim:"No hay confirmaciones pendientes.",connection:"Sin conexión. Los datos locales se conservan.",capacity:"Capacidad insuficiente. Los datos locales se conservan."};
+  const resultMessage=r=>statuses[r.status]||"Operación no confirmada. Revisá antes de continuar.";
+  button("Sincronizar",async()=>resultMessage(await app.synchronize()));
+  button("Recuperar confirmación",async()=>resultMessage(await app.recoverSyncReceipt()));
+  button("Revisar conflicto",async()=>{const r=await app.reviewSyncConflict();return r.status==="review_required"?"Conflicto detectado. No se modificaron los registros.":r.status==="no_pending"?"No hay cambios pendientes.":"Diagnóstico: "+r.status+". No se modificaron los registros."});
+  const l=el("label","Contraseña del respaldo"),password=el("input");password.id="lab-recovery-password";password.type="password";password.autocomplete="new-password";l.htmlFor=password.id;panel.append(l,password);
+  const fileLabel=el("label","Archivo de respaldo guardado"),file=el("input");file.type="file";file.id="lab-recovery-file";file.accept=".json";fileLabel.htmlFor=file.id;
+  button("Exportar respaldo cifrado",async()=>{
+   const pass=password.value;password.value="";
+   const result=await app.prepareDeviceRecovery({password:pass,expectedGeneration:snapshot.generation,confirmation:"export-synthetic-device-recovery"});
+   if(closed)return "";
+   revokeRecoveryUrl();recoveryUrl=document.defaultView.URL.createObjectURL(new Blob([result.text],{type:"application/json"}));
+   const link=el("a");link.href=recoveryUrl;link.download=result.id;panel.append(link);link.click();link.remove();
+   recoveryFileId=result.id;recoveryGeneration=result.generation;
+   return "Exportación iniciada. Seleccioná el archivo guardado para verificarlo.";
+  });
+  panel.append(fileLabel,file);
+  button("Verificar respaldo",async()=>{
+   const selected=file.files?.[0],pass=password.value;password.value="";file.value="";
+   if(!selected||!recoveryFileId)throw Error("Export first");
+   const r=await app.verifyDeviceRecovery({file:selected,password:pass,expectedId:recoveryFileId,expectedGeneration:recoveryGeneration});
+   return r.verified?"Archivo verificado. Almacenamiento independiente aún no certificado.":"Archivo no verificado.";
+  });
+  button("Bloquear dispositivo",async()=>{lock();return ""});
+  button("Cerrar sesión",async()=>{lock();await security.logout();return ""});
+ }
  function render(){
   if(closed)return;
   const cfg=snapshot.configuration;
@@ -300,7 +342,8 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  for(const b of all("#nav [data-view]"))listen(b,"click",()=>action(async()=>{if(active!==b.dataset.view)movementQuery={};active=b.dataset.view}));
  for(const input of all("[data-profile-module]"))listen(input,"change",()=>update({modules:{[input.dataset.profileModule]:input.checked}}));
  listen(get("#manageModulesBtn"),"click",()=>action(async()=>{await app.view(asOf,current);modules.showModal()}));
- listen(get("#oneSettingsBtn"),"click",()=>action(async()=>{await app.view(asOf,current);settings.showModal()}));
+ listen(get("#oneSettingsBtn"),"click",()=>action(async()=>{await app.view(asOf,current);securityPanel();settings.showModal()}));
  for(const d of [modules,settings])listen(d.querySelector("[data-close]"),"click",()=>d.close());
+ listen(settings,"close",()=>{get("#labSecurityPanel")?.replaceChildren();revokeRecoveryUrl()});
  return Object.freeze({refresh:()=>action(async()=>{}),lock});
 }
