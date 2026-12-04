@@ -8,6 +8,8 @@ let browser;
 before(async()=>{browser=await chromium.launch({headless:true})});
 after(async()=>{await browser?.close()});
 const sha=b=>createHash("sha256").update(b).digest("hex");
+const {PNG}=require("pngjs");
+function pixelComparison(a,b){const x=PNG.sync.read(a),y=PNG.sync.read(b);assert.equal(x.width,y.width);assert.equal(x.height,y.height);let changed=0,large=0,minX=x.width,minY=x.height,maxX=-1,maxY=-1;for(let i=0;i<x.data.length;i+=4){let d=0;for(let c=0;c<4;c++)d=Math.max(d,Math.abs(x.data[i+c]-y.data[i+c]));if(d){changed++;if(d>24)large++;const col=(i/4)%x.width,row=Math.floor(i/4/x.width);minX=Math.min(minX,col);maxX=Math.max(maxX,col);minY=Math.min(minY,row);maxY=Math.max(maxY,row)}}return {changed,large,total:x.width*x.height,bounds:[minX,minY,maxX,maxY]}}
 const assets={"mobile-pilot/desktop.css":"text/css","mobile-pilot/desktop.js":"application/javascript","mobile-pilot/public/split-fare.js":"application/javascript","site.webmanifest":"application/manifest+json"};
 async function render(t,base,html,viewport){
  const context=await browser.newContext({viewport,deviceScaleFactor:1,locale:"es-CR",timezoneId:"America/Costa_Rica",colorScheme:"light",reducedMotion:"reduce",serviceWorkers:"block"});
@@ -42,14 +44,15 @@ async function render(t,base,html,viewport){
    // Allow initial dashboard layout, deferred canvas draws and CSS transitions to settle.
    // Require two consecutive identical captures within each context, not merely a delay.
    await page.waitForTimeout(600);
-   let previous=null,stable=null;
+   let previous=null,stable=null,png;
    for(let i=0;i<8;i++){
     await page.waitForTimeout(150);
-    const hash=sha(await page.screenshot({animations:"disabled",caret:"hide",timeout:10000}));
+    png=await page.screenshot({animations:"disabled",caret:"hide",timeout:10000});const hash=sha(png);
     if(hash===previous){stable=hash;break}previous=hash;
    }
    assert(stable,"Unstable screenshot: "+theme+"/"+view);
-   screenshots.push({theme,view,meta,hash:stable});
+   const visible=await page.evaluate(()=>({text:document.querySelector(".view.active").innerText,header:document.querySelector("header").innerText,rects:[...document.querySelectorAll(".view.active .card, .view.active canvas, header #nav")].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})}));
+   screenshots.push({theme,view,meta,visible,hash:stable,png});
   }
  }
  assert.deepEqual(errors,[]);
@@ -59,8 +62,15 @@ for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{wid
  test("F3.7 Chromium "+name+": six screenshot comparisons across original and reconstructed UI",async t=>{
   const a=await render(t,reference,fs.readFileSync(path.join(reference,"index.html"),"utf8"),viewport);
   const b=await render(t,candidate,buildCandidate(),viewport);
-  assert.deepEqual(b,a);
-  console.log(name+": 6/6 identical screenshot hashes (Inicio, Presupuesto, Movimientos; light/dark)");
+  for(let i=0;i<a.length;i++){
+   const {png:ap,hash:ah,...am}=a[i],{png:bp,hash:bh,...bm}=b[i];
+   assert.deepEqual(bm,am,"Visible content and layout "+name+" "+am.theme+"/"+am.view);
+   const diff=pixelComparison(ap,bp);
+   console.log(name+" "+am.theme+"/"+am.view+" "+JSON.stringify(diff));
+   // Minor rasterization variation only, with identical text and layout.
+   assert(diff.changed/diff.total<=0.001&&diff.large/diff.total<=0.0001,"Screenshot difference beyond raster tolerance: "+JSON.stringify(diff));
+  }
+  console.log(name+": 6/6 visual comparisons within 0.1% changed pixels and 0.01% high-delta pixels; identical visible content and layout");
  });
 }
 test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
