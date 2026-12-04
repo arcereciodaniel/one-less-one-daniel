@@ -111,7 +111,21 @@ function dashboardReadModel(ledger,engine,audit,asOf){
  const complete=ps.every(p=>(p.categoryBudgets===undefined||obj(p.categoryBudgets))&&Object.keys(p.categoryBudgets||{}).every(id=>known.has(id)));
  const planned=complete&&rows.every(r=>Number.isFinite(r.plan))?rows.reduce((n,r)=>n+r.plan,0):null;
  const spent=rows.every(r=>Number.isFinite(r.actual))&&audit.budget.status!=="review_required"?rows.reduce((n,r)=>n+r.actual,0):null;
- return {month,budget:rows,budgetRemaining:planned!==null&&spent!==null?planned-spent:null,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",reimbursements:valid?reimbursements:null,flowNote:"Movimientos del mes; reembolsos separados de ingresos, excluye transferencias de reservas y compras financiadas."};
+ // Six monthly observations maximum. Use recorded historical evidence,
+ // not today's exchange rate or a projected closing balance.
+ const first=ledger.periods.map(p=>p.date).filter(dateOK).sort()[0];
+ const liquidity=[];
+ for(let offset=5;offset>=0;offset--){
+  const [year,m]=month.split("-").map(Number),end=new Date(Date.UTC(year,m-offset,0)).toISOString().slice(0,10);
+  const date=offset===0?asOf:end;
+  if(!first||date<first)continue;
+  const historical=offset===0?audit:auditFinancialLedger({ledger,asOf:date});
+  const value=historical.operatingBalance.status==="review_required"?null:historical.operatingBalance.evidenceCRC;
+  liquidity.push({date,label:offset===0?"Hoy":date.slice(0,7),balanceCRC:Number.isFinite(value)?value:null});
+ }
+ const daysInMonth=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).getUTCDate();
+ const pace={elapsedDays:Number(asOf.slice(8,10)),daysInMonth,plannedCRC:planned,actualCRC:spent,consumedRatio:planned>0&&spent!==null?spent/planned:null};
+ return {month,liquidity,pace,budget:rows,budgetRemaining:planned!==null&&spent!==null?planned-spent:null,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",reimbursements:valid?reimbursements:null,flowNote:"Movimientos del mes; reembolsos separados de ingresos, excluye transferencias de reservas y compras financiadas."};
 }
 
 
