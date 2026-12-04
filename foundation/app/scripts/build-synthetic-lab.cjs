@@ -29,7 +29,11 @@ function buildSyntheticLabAssets({origin,productionOrigin}={}){
  html=html.replace(marker,'<body>'+gate+'<div id="olo-profile-lab" class="app" hidden>').replace('href="../styles/app.css"','href="/foundation/app/src/styles/app.css"').replace('</head>','<style>#lab-entry[hidden],#lab-entry [hidden],#olo-profile-lab[hidden]{display:none!important}#lab-entry input[type=radio],#lab-entry input[type=checkbox]{width:auto}#lab-entry fieldset{margin:12px 0}#lab-entry label{display:block;margin:8px 0}</style></head>').replace('</body>','<script src="/src/foundation/backup-codec.js"></script><script src="/src/foundation/backup-storage.js"></script><script type="module" src="/foundation/app/src/ui/lab-entry.mjs"></script></body>');
  const assets=new Map([["/",{contentType:"text/html; charset=utf-8",body:html}]]);
  for(const name of files)assets.set("/"+name,{contentType:name.endsWith(".css")?"text/css; charset=utf-8":"application/javascript; charset=utf-8",body:fs.readFileSync(path.join(root,name),"utf8")});
- return Object.freeze({get(url){const u=new URL(url);if(u.origin!==origin||u.search||u.hash)return null;const a=assets.get(u.pathname);return a?{...a}:null},paths:Object.freeze([...assets.keys()]),deployAllowed:false});
+ const {createHash}=require("node:crypto"),hash=body=>createHash("sha256").update(body,"utf8").digest("hex");
+ const entries=[...assets].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,a])=>Object.freeze({path,contentType:a.contentType,bytes:Buffer.byteLength(a.body,"utf8"),sha256:hash(a.body)}));
+ const manifest=Object.freeze({format:1,kind:"synthetic-lab-only",origin,productionOrigin,deployAllowed:false,files:Object.freeze(entries)});
+ const digest=hash(JSON.stringify(manifest));
+ return Object.freeze({get(url){const u=new URL(url);if(u.origin!==origin||u.search||u.hash)return null;const a=assets.get(u.pathname);return a?{...a}:null},paths:Object.freeze([...assets.keys()]),manifest,digest,deployAllowed:false});
 }
 module.exports={buildSyntheticLabAssets};
 if(require.main===module)throw Error("Synthetic in-memory rehearsal only. No deployable output.");
