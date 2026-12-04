@@ -377,4 +377,18 @@ test("Foundation integrated entry: actual browser unlock screen, encrypted pull,
  await page.getByRole("button",{name:"Volver a ingresar"}).click();await page.getByRole("button",{name:"Abrir Lab"}).waitFor();
  await page.locator("#lab-password").fill("synthetic wrong passphrase");await page.getByRole("button",{name:"Abrir Lab"}).click();await page.getByText("No se pudo abrir el almacenamiento.",{exact:false}).waitFor();assert.equal(await page.locator("#olo-profile-lab").isVisible(),false);
  await page.locator("#lab-password").fill(pass);await page.getByRole("button",{name:"Abrir Lab"}).click();await page.locator("#olo-profile-lab").waitFor({state:"visible"});assert.match(await page.locator("#profileContent").innerText(),/395/);assert.equal(pulls,1);
+ for(const width of [390,1440]){
+  await page.setViewportSize({width,height:900});
+  for(const theme of ["light","dark"]){
+   await page.locator('[data-theme-choice="'+theme+'"]').click();
+   await page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
+   const layout=await page.evaluate(()=>{
+    const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width}};
+    return {width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,kpi:rect(".lab-kpis"),analysis:rect(".lab-dashboard-grid"),columns:getComputedStyle(document.querySelector(".lab-dashboard-grid")).gridTemplateColumns.split(" ").length,kpiColumns:getComputedStyle(document.querySelector(".lab-kpis")).gridTemplateColumns.split(" ").length,navLast:document.querySelector("#nav").lastElementChild.id};
+   });
+   assert(layout.scroll<=layout.width+1);assert.equal(layout.columns,width>840?2:1);assert.equal(layout.kpiColumns,width>480?2:1);assert.equal(layout.navLast,"manageModulesBtn");
+   assert.equal(await page.getByRole("heading",{name:"Estado por categoría"}).count(),1);
+   assert.match(await page.locator("#profileContent").innerText(),/395/);
+  }
+ }
 });
