@@ -211,6 +211,16 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.getByText("Tarjeta de ensayo · Saldo calculado:",{exact:false}).waitFor();
  await page.locator("#special-kind").selectOption("updateDebtTerms");await page.locator("#special-minimum").fill("4500");await page.getByRole("button",{name:"Guardar operación"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"debts")).specializedForm?.debts[0]?.terms.minimum===4500);
+ await page.getByText("Tarjeta de ensayo · Saldo calculado:",{exact:false}).waitFor();
+ await page.locator("#special-kind").selectOption("recordDebtStatement");
+ await page.locator("#special-reference").fill("Estado de cuenta ficticio");await page.locator("#special-amount").fill("40000");
+ page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"Guardar operación"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"debts")).specializedForm?.debts[0]?.remaining===40000);
+ await page.getByText("Simular pago mensual",{exact:true}).click();
+ await page.locator("#debt-sim-payment").fill("10000");await page.locator("#debt-sim-annualRate").fill("0");
+ await page.getByRole("button",{name:"Simular",exact:true}).click();
+ await page.getByText("4 meses · Intereses:",{exact:false}).waitFor();
+
  assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),394000);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
