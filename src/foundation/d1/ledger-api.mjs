@@ -22,9 +22,11 @@ export function createLedgerApi({origin,authenticate,enableLabWrites=false}={}){
  if(typeof authenticate!=="function")throw Error("Verified authentication dependency required");
  return async function handle(request,env){
   try{
-   const url=new URL(request.url),match=/^\/api\/v1\/(production|lab)\/ledger$/.exec(url.pathname);
+   const url=new URL(request.url),match=/^\/api\/v1\/(production|lab)\/ledger(\/receipt)?$/.exec(url.pathname);
    if(url.origin!==origin||url.search||!match)return json(404,{error:"not_found"});
-   const scope=match[1],method=request.method;
+   const scope=match[1],method=request.method,receiptRoute=!!match[2];
+   if(receiptRoute&&scope!=="lab")return json(404,{error:"not_found"});
+   if(receiptRoute&&method!=="GET")return json(405,{error:"method_not_allowed"},{"Allow":"GET"});
    if(method!=="GET"&&method!=="PUT")return json(405,{error:"method_not_allowed"},{"Allow":"GET, PUT"});
    const suppliedOrigin=request.headers.get("origin");
    if(suppliedOrigin!==null&&suppliedOrigin!==origin)return json(403,{error:"origin_forbidden"});
@@ -35,6 +37,14 @@ export function createLedgerApi({origin,authenticate,enableLabWrites=false}={}){
    const expectedProfile=request.headers.get("x-olo-expected-profile");
    if(expectedProfile!==null&&expectedProfile!==actor.profile)return json(403,{error:"profile_changed"});
    const identityHeaders={"X-OLO-Profile":actor.profile,"X-OLO-Scope":scope};
+   if(receiptRoute){
+    if(expectedProfile!==actor.profile)return json(403,{error:"profile_required"});
+    const parent=request.headers.get("x-olo-parent-revision");
+    if(parent===null||!/^(0|[1-9]\\d*)$/.test(parent))return json(400,{error:"invalid_receipt_query"});
+    const store=await bindLedger(env,actor.profile,scope);
+    const result=await store.receipt({operationId:request.headers.get("x-olo-operation-id"),parent:Number(parent),digest:request.headers.get("x-olo-sha256")});
+    return json(200,result,identityHeaders);
+   }
    if(method==="PUT"){
     if(scope!=="lab"||enableLabWrites!==true)return json(403,{error:"writes_disabled"});
     if((request.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json(415,{error:"unsupported_media_type"});
