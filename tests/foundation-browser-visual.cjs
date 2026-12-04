@@ -355,10 +355,10 @@ test("Foundation integrated entry: actual browser unlock screen, encrypted pull,
  assert.equal(assets.deployAllowed,false);assert.equal(assets.get(origin+"/index.html"),null);assert.equal(assets.get(origin+"/.git/config"),null);
  assert.throws(()=>buildSyntheticLabAssets({origin:"https://example.com",productionOrigin:"https://prod.invalid"}),/Synthetic/);
  const context=await browser.newContext({viewport:{width:390,height:844},locale:"es-CR",timezoneId:"America/Costa_Rica",serviceWorkers:"block"});t.after(()=>context.close());
- const raw=JSON.stringify(fixture());let signedIn=false,pulls=0;
+ const raw=JSON.stringify(fixture()),expiresAt=Math.floor(Date.now()/1000)+3600;let signedIn=false,pulls=0;
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
-  if(u.pathname==="/auth/session")return route.fulfill({status:signedIn?200:401,contentType:"application/json",body:JSON.stringify(signedIn?{profile:"daniel",sessionBinding:"a".repeat(64),expiresAt:Math.floor(Date.now()/1000)+3600}:{error:"authentication_required"})});
+  if(u.pathname==="/auth/session")return route.fulfill({status:signedIn?200:401,contentType:"application/json",body:JSON.stringify(signedIn?{profile:"daniel",sessionBinding:"a".repeat(64),expiresAt}:{error:"authentication_required"})});
   if(u.pathname==="/api/v1/lab/ledger"){
    assert.equal(route.request().method(),"GET");assert.equal(route.request().headers()["x-olo-expected-profile"],"daniel");assert.equal(route.request().headers()["x-olo-session-binding"],"a".repeat(64));pulls++;
    return route.fulfill({contentType:"application/json",headers:{"X-OLO-Profile":"daniel","X-OLO-Scope":"lab","X-OLO-Revision":"1","X-OLO-SHA256":sha(raw)},body:raw});
@@ -375,6 +375,7 @@ test("Foundation integrated entry: actual browser unlock screen, encrypted pull,
  assert.equal(pulls,1);assert.match(await page.locator("#profileContent").innerText(),/395/);
  await page.evaluate(()=>window.dispatchEvent(new Event("offline")));await page.getByRole("button",{name:"Volver a ingresar"}).waitFor();assert.equal(await page.locator("#olo-profile-lab").isVisible(),false);assert.equal(await page.locator("#profileContent").innerText(),"");
  await page.getByRole("button",{name:"Volver a ingresar"}).click();await page.getByRole("button",{name:"Abrir Lab"}).waitFor();
+ assert.equal(await page.locator('input[name="mode"][value="unlock"]').isChecked(),true);assert.equal(await page.locator("#lab-create-confirm").isChecked(),false);
  await page.locator("#lab-password").fill("synthetic wrong passphrase");await page.getByRole("button",{name:"Abrir Lab"}).click();await page.getByText("No se pudo abrir el almacenamiento.",{exact:false}).waitFor();assert.equal(await page.locator("#olo-profile-lab").isVisible(),false);
  await page.locator("#lab-password").fill(pass);await page.getByRole("button",{name:"Abrir Lab"}).click();await page.locator("#olo-profile-lab").waitFor({state:"visible"});assert.match(await page.locator("#profileContent").innerText(),/395/);assert.equal(pulls,1);
  for(const width of [390,1440]){
