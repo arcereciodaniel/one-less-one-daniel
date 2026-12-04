@@ -1,5 +1,24 @@
 <!doctype html>
-<html lang="es" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>One Less One — Lab</title><link rel="stylesheet" href="../styles/app.css"><style>#olo-profile-lab #profileContent{grid-template-columns:minmax(0,1fr)}#olo-profile-lab #profileContent>*{min-width:0;max-width:100%}#olo-profile-lab .table-wrap{max-width:100%;overflow-x:auto}#olo-profile-lab .form-grid>*{min-width:0}#olo-profile-lab input,#olo-profile-lab select,#olo-profile-lab textarea{max-width:100%;box-sizing:border-box}#olo-profile-lab [hidden]{display:none!important}html[data-theme="dark"] #olo-profile-lab{color-scheme:dark}</style></head><body><div id="olo-profile-lab" class="app">
+<html lang="es" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>One Less One — Lab</title><link rel="stylesheet" href="../styles/app.css"><style>#olo-profile-lab #profileContent{grid-template-columns:minmax(0,1fr)}#olo-profile-lab #profileContent>*{min-width:0;max-width:100%}#olo-profile-lab .table-wrap{max-width:100%;overflow-x:auto}#olo-profile-lab .form-grid>*{min-width:0}#olo-profile-lab input,#olo-profile-lab select,#olo-profile-lab textarea{max-width:100%;box-sizing:border-box}#olo-profile-lab [hidden]{display:none!important}html[data-theme="dark"] #olo-profile-lab{color-scheme:dark}
+/* Shared Lab only. Preserve the original V12 header and reference CSS. */
+#olo-profile-lab .lab-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#olo-profile-lab .lab-kpis>*{min-width:0;margin:0}
+#olo-profile-lab .lab-kpis .value,#olo-profile-lab .lab-kpis .one-available-value{font-size:clamp(1.1rem,2vw,1.65rem);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#olo-profile-lab .lab-dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+#olo-profile-lab .lab-dashboard-grid>*{min-width:0;margin:0}
+#olo-profile-lab .lab-dashboard-grid .one-dashboard-analytics-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#olo-profile-lab .lab-dashboard-grid .table-wrap{overflow-x:auto}
+#olo-profile-lab .lab-dashboard-grid table{width:100%;font-size:.8rem}
+#olo-profile-lab .lab-dashboard-grid th,#olo-profile-lab .lab-dashboard-grid td{padding:8px 10px}
+#olo-profile-lab .lab-dashboard-grid .num{font-variant-numeric:tabular-nums;white-space:nowrap}
+#olo-profile-lab .lab-dashboard-grid .lab-analysis-stack{display:grid;gap:12px;min-width:0}
+#olo-profile-lab details>summary{cursor:pointer;overflow-wrap:anywhere}
+#olo-profile-lab progress{width:100%;accent-color:var(--text)}
+#olo-profile-lab #labSecurityPanel{display:grid;gap:8px}
+#olo-profile-lab :focus-visible{outline:2px solid var(--text);outline-offset:3px}
+@media(max-width:840px){#olo-profile-lab .lab-dashboard-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){#olo-profile-lab .lab-kpis{grid-template-columns:minmax(0,1fr)}#olo-profile-lab .lab-dashboard-grid th,#olo-profile-lab .lab-dashboard-grid td{padding:6px 8px}}
+</style></head><body><div id="olo-profile-lab" class="app">
 <header>
   <div class="topbar">
     <div class="brand" aria-label="One Less One, by rastro.">
