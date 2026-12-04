@@ -694,3 +694,26 @@ test("Foundation Lab: incomplete cycle withholds available estimate without chan
  assert.equal(d.dashboard.available.availableCRC,null);assert.equal(d.dashboard.available.reason,"calendar_incomplete");
  assert.equal(d.financial.operatingBalance.evidenceCRC,100000);
 });
+
+test("Foundation Lab: dashboard period filters preserve present balance and isolate historical budget attribution",async t=>{
+ const x=await setup(t),data=fixture();
+ data.settings.payDays={first:14,second:28};
+ data.periods.unshift({key:"nov2",date:"2026-11-14",budgetMonth:"2026-11",fortnight:2,quarter:"2026-T4",opening:100000,categoryBudgets:{food:10000}});
+ data.periods[1].opening=null;
+ data.periods.push({key:"dec2",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,quarter:"2026-T4",opening:null,categoryBudgets:{food:30000}});
+ data.movements.push({id:"synthetic-november-food",date:"2026-11-20",period:"nov2",categoryId:"food",type:"Gasto",amount:10,currency:"USD",fxDate:"2026-11-20",fxBuy:480,fxSell:500,seq:1});data.movementSeq=1;
+ await seed(x.a,JSON.stringify(data));await add(x.a,movement("synthetic-december-food",2000));
+ const current=await x.a.view(asOf);
+ const nov=await x.a.view(asOf,{},"dashboard",{},{level:"month",value:"2026-11"});
+ const q=await x.a.view(asOf,{},"dashboard",{},{level:"quarter",value:"2026-T4"});
+ const p=await x.a.view(asOf,{},"dashboard",{},{level:"period",value:"p"});
+ assert.deepEqual(nov.dashboard.categoryStatus,[{name:"Food",plan:10000,actual:5000,remaining:5000,status:"within"}]);
+ assert.deepEqual(q.dashboard.categoryStatus,[{name:"Food",plan:60000,actual:7000,remaining:53000,status:"within"}]);
+ assert.deepEqual(p.dashboard.categoryStatus,[{name:"Food",plan:20000,actual:2000,remaining:18000,status:"within"}]);
+ assert.equal(nov.dashboard.flow.outflow,5000);assert.equal(q.dashboard.flow.outflow,7000);assert.equal(p.dashboard.flow.outflow,2000);
+ for(const v of [nov,q,p]){
+  assert.equal(v.financial.operatingBalance.evidenceCRC,93000);assert.deepEqual(v.dashboard.available,current.dashboard.available);assert.deepEqual(v.dashboard.liquidity,current.dashboard.liquidity);assert.deepEqual(v.dashboard.pace,current.dashboard.pace);assert.equal(v.generation,current.generation);
+ }
+ await assert.rejects(x.a.view(asOf,{},"dashboard",{},{level:"month",value:"2030-01"}),/Unknown dashboard/);
+ assert.equal((await x.a.view(asOf)).dashboard.selection.value,"2026-12");assert.equal(count(x.d),0);
+});
