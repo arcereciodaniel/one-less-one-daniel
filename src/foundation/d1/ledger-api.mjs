@@ -40,7 +40,7 @@ export function createLedgerApi({origin,authenticate,enableLabWrites=false}={}){
    if(receiptRoute){
     if(expectedProfile!==actor.profile)return json(403,{error:"profile_required"});
     const parent=request.headers.get("x-olo-parent-revision");
-    if(parent===null||!/^(0|[1-9]\\d*)$/.test(parent))return json(400,{error:"invalid_receipt_query"});
+    if(parent===null||!/^(0|[1-9]\d*)$/.test(parent))return json(400,{error:"invalid_receipt_query"});
     const store=await bindLedger(env,actor.profile,scope);
     const result=await store.receipt({operationId:request.headers.get("x-olo-operation-id"),parent:Number(parent),digest:request.headers.get("x-olo-sha256")});
     return json(200,result,identityHeaders);
