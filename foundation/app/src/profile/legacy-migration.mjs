@@ -83,5 +83,62 @@ export function createLegacyMigration({profile,authorize,backup}={}){
   await context();
   return {profile,sourceSHA256:report.sourceSHA256,copySHA256:await hash(copy.raw),id:copy.receipt.id,verified:true,exactBytes:true,independent:false,restoreAllowed:false,uploadAllowed:false,writeBackAllowed:false};
  }
- return Object.freeze({review,prepareReviewCopy,verifyReviewCopy});
+ // Independent observations are supplied explicitly from the legacy app or
+ // statements; matching them is a rehearsal result, never proof of provenance.
+ async function reviewAcceptance(args={}){
+  requireOK(args.confirmation==="review-migration-evidence-only","Explicit migration evidence review required");
+  const {raw,report}=await source(args);
+  requireOK(report.status!=="incompatible"&&report.sourceSHA256===args.expectedSourceSHA256&&report.sourceBackupId===args.expectedSourceBackupId,"Source changed or incompatible");
+  const copy=await backup.verifyFile({file:args.labFile,password:args.labPassword,profile,scope:"lab",expectedId:args.expectedLabId});
+  requireOK(copy.receipt?.verified===true&&copy.receipt.profile===profile&&copy.receipt.scope==="lab"&&copy.raw===raw,"Review copy differs from original bytes");
+  const ledger=JSON.parse(raw),target=JSON.parse(copy.raw),audit=auditFinancialLedger({ledger:target,asOf:args.asOf});
+  const groups={configuration:["settings","categorySchemaVersion","incomeSchemaVersion","categories","debtTypes"],budget:["periods"],movements:["movements","movementSeq","movementTemplates","movementAudit","reconciliations"],debts:["debts"],collections:["sharedCharges","sharedChargeGroups","receivableRecurring"],capital:["reserves","reserveMovements"],projects:["projects","projectLinks","projectPlans"]};
+  const covered=new Set(Object.values(groups).flat());
+  groups.other=Object.keys(ledger).filter(k=>!covered.has(k)).sort();
+  const modules=[];
+  for(const [module,keys] of Object.entries(groups)){
+   const fields=[];
+   for(const key of keys){
+    const exists=Object.hasOwn(ledger,key),copied=Object.hasOwn(target,key);
+    const sha=exists?await hash(JSON.stringify(ledger[key])):null,targetSha=copied?await hash(JSON.stringify(target[key])):null;
+    fields.push({field:key,present:exists,count:Array.isArray(ledger[key])?ledger[key].length:null,sha256:sha,exact:exists===copied&&sha===targetSha});
+   }
+   modules.push({module,fields,exact:fields.every(x=>x.exact),financialParityVerified:false});
+  }
+  const o=args.observations;
+  if(o!==undefined){
+   requireOK(object(o)&&o.profile===profile&&o.asOf===args.asOf&&o.sourceSHA256===report.sourceSHA256,"Observation identity mismatch");
+   requireOK(Object.keys(o).every(k=>["profile","asOf","sourceSHA256","operatingBalanceCRC","budgetActualCRC","counts","payDays","displayCurrency"].includes(k)),"Unknown observation field");
+  }
+  const numeric=x=>typeof x==="number"&&Number.isFinite(x)&&Math.abs(x)<=Number.MAX_SAFE_INTEGER/100;
+  const near=(a,b)=>numeric(a)&&numeric(b)&&Math.abs(a-b)<0.005;
+  const controls=[];
+  function control(name,observed,computed,match,available=true){
+   controls.push({name,status:!available?"review_required":observed===undefined?"missing":match?"matched":"mismatch",observed:observed??null,computed:computed??null});
+  }
+  const expectedCash=o?.operatingBalanceCRC;
+  requireOK(expectedCash===undefined||numeric(expectedCash),"Invalid observed balance");
+  control("operatingBalanceCRC",expectedCash,audit.operatingBalance.evidenceCRC,near(expectedCash,audit.operatingBalance.evidenceCRC),audit.operatingBalance.status!=="review_required"&&numeric(audit.operatingBalance.evidenceCRC));
+  function normalizeActual(rows){
+   requireOK(Array.isArray(rows)&&rows.length<=100000,"Invalid observed budget rows");
+   const seen=new Set();
+   return rows.map(r=>{
+    requireOK(object(r)&&validId(r.period)&&validId(r.categoryId)&&numeric(r.amountCRC)&&r.amountCRC>=0,"Invalid observed budget row");
+    const k=JSON.stringify([r.period,r.categoryId]);requireOK(!seen.has(k),"Duplicate observed budget row");seen.add(k);return {period:r.period,categoryId:r.categoryId,amountCRC:r.amountCRC};
+   }).sort((a,b)=>JSON.stringify([a.period,a.categoryId]).localeCompare(JSON.stringify([b.period,b.categoryId])));
+  }
+  const observedRows=o?.budgetActualCRC===undefined?undefined:normalizeActual(o.budgetActualCRC);
+  const computedRows=audit.budget.actualCRC===null?null:normalizeActual(audit.budget.actualCRC);
+  control("budgetActualCRC",observedRows,computedRows,!!observedRows&&!!computedRows&&observedRows.length===computedRows.length&&observedRows.every((r,i)=>r.period===computedRows[i].period&&r.categoryId===computedRows[i].categoryId&&near(r.amountCRC,computedRows[i].amountCRC)),audit.budget.status!=="review_required"&&computedRows!==null);
+  requireOK(o?.counts===undefined||object(o.counts)&&Object.keys(o.counts).every(k=>Object.hasOwn(report.counts,k))&&Object.values(o.counts).every(v=>v===null||Number.isSafeInteger(v)&&v>=0),"Invalid observed counts");
+  for(const [key,value] of Object.entries(report.counts))control("count:"+key,o?.counts?.[key],value,o?.counts?.[key]===value);
+  const days=o?.payDays;
+  requireOK(days===undefined||object(days)&&Number.isInteger(days.first)&&Number.isInteger(days.second)&&days.first>=1&&days.first<days.second&&days.second<=31,"Invalid observed pay days");
+  control("payDays",days,report.preferences?.payDays,days?.first===report.preferences?.payDays?.first&&days?.second===report.preferences?.payDays?.second);
+  requireOK(o?.displayCurrency===undefined||["CRC","USD"].includes(o.displayCurrency),"Invalid observed display currency");
+  control("displayCurrency",o?.displayCurrency,report.preferences?.displayCurrency,o?.displayCurrency===report.preferences?.displayCurrency);
+  await context();
+  return {profile,asOf:args.asOf,sourceSHA256:report.sourceSHA256,sourceBackupId:report.sourceBackupId,copyId:copy.receipt.id,exactBytes:true,modules,controls,findings:audit.findings,debtStatus:audit.debt.status,status:controls.some(c=>c.status==="mismatch"||c.status==="review_required")||audit.findings.length?"financial_review_required":controls.some(c=>c.status==="missing")?"observations_required":"observations_matched",observationProvenanceVerified:false,financialParityVerified:false,independentBackupVerified:false,privateImportAllowed:false,releaseAllowed:false,writeBackAllowed:false};
+ }
+ return Object.freeze({review,prepareReviewCopy,verifyReviewCopy,reviewAcceptance});
 }
