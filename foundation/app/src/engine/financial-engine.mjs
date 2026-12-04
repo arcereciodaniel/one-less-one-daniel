@@ -62,7 +62,7 @@ function sortedCategories(rows){return [...rows].sort((a,b)=>num(a.sort)-num(b.s
 function budgetCategories(types,p=null){return sortedCategories((data.categories||[]).filter(c=>{
   if(!(Array.isArray(types)?types:[types]).includes(c.type)||c.budgetable===false)return false;
   return categoryIsActive(c)||(p&&num(p.categoryBudgets?.[c.id])!==0);
-}
+}))}
 function movementCategoryName(m){return categoryNameById(m.categoryId,m.category)}
 function movementMatchesCategory(m,c){
   if(Array.isArray(m.splits)&&m.splits.length)return m.splits.some(x=>x.categoryId===c.id);
