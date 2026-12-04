@@ -15,6 +15,9 @@ if(valid){
  };
  const day=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Costa_Rica",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
  async function initialize(){
+  // Never restore a previously selected create action from browser form history.
+  form.reset();form.querySelector('input[name="mode"][value="unlock"]').checked=true;
+  gate.querySelector("#lab-create-confirm").checked=false;password.value="";
   try{profile=await fetchSession();if(!profile){login.hidden=false;say("Ingresá con tu cuenta autorizada.");return}
    profileLabel.textContent=profile==="daniel"?"Perfil Daniel":"Perfil Glory";form.hidden=false;say("Desbloqueá tu almacenamiento de ensayo.");
   }catch{say("No se pudo verificar la sesión. Recargá para volver a intentar.")}
