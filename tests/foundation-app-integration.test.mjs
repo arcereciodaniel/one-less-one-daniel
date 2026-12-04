@@ -593,3 +593,40 @@ test("F5.3.4d: accepted receipt promotes queued draft, superseded receipt with q
  await add(b,movement("synthetic-receipt-later",5000));const before=await b.view(asOf);
  assert(before.queued);assert.equal((await b.recoverSyncReceipt()).status,"queued_review_required");assert.deepEqual(await b.view(asOf),before);assert.equal(count(x.d),4);
 });
+
+test("F5.3.6: full device recovery file survives loss of browser cache, includes confirmed, claimed and queued bytes",async t=>{
+ const x=await setup(t),indexedDB=new IDBFactory(),a=await x.open({indexedDB,encryptedCache:encryptedOptions("create")});
+ await seed(a);await a.synchronize();await add(a,movement("synthetic-bundle-first",1000));
+ x.hook(async()=>{await add(a,movement("synthetic-bundle-queued",2000))});x.drop();
+ assert.equal((await a.synchronize()).status,"connection");
+ const {openLocalLedger,inspectLabRecoveryBundle}=await import("../src/foundation/local/ledger-cache.mjs");
+ const cache=await openLocalLedger({profile:"daniel",scope:"lab",indexedDB,encrypted:encryptedOptions("unlock")});t.after(()=>cache.close());
+ const before=await cache.load(),password="synthetic separate recovery phrase",args={password,expectedGeneration:before.generation,confirmation:"export-synthetic-device-recovery"};
+ const p=await a.prepareDeviceRecovery(args);assert.equal(p.verified,false);assert(!p.text.includes("synthetic-bundle-first"));
+ const fs=await import("node:fs/promises"),os=await import("node:os"),path=await import("node:path");
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),"olo-synthetic-recovery-"));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const location=path.join(dir,p.id),handle=await fs.open(location,"wx",0o600);try{await handle.writeFile(p.text,"utf8");await handle.sync()}finally{await handle.close()}
+ await assert.rejects(fs.open(location,"wx"),/EEXIST/);
+ const file=new File([await fs.readFile(location)],p.id);
+ const receipt=await a.verifyDeviceRecovery({file,password,expectedId:p.id,expectedGeneration:before.generation});
+ assert.equal(receipt.verified,true);assert(receipt.pending&&receipt.queued);assert.equal(receipt.independent,false);
+ a.lock();cache.close();
+ const recovered=await inspectLabRecoveryBundle({file,password,profile:"daniel",expectedId:p.id});
+ assert.deepEqual(recovered.state,before);assert.equal(recovered.receipt.restoreAllowed,false);
+ await assert.rejects(inspectLabRecoveryBundle({file,password:"incorrect recovery password",profile:"daniel",expectedId:p.id}),/authentication/);
+ await assert.rejects(inspectLabRecoveryBundle({file,password,profile:"glory",expectedId:p.id}),/digest mismatch/);
+ const altered=new File([p.text+" "],p.id);
+ await assert.rejects(inspectLabRecoveryBundle({file:altered,password,profile:"daniel",expectedId:p.id}),/digest mismatch/);
+});
+test("F5.3.6: reconciliation archive is included, stale generation and plaintext export are denied",async t=>{
+ const {x,a,indexedDB,p}=await independentDraft(t);await applyPreview(a,p);
+ const {openLocalLedger,inspectLabRecoveryBundle}=await import("../src/foundation/local/ledger-cache.mjs");
+ const cache=await openLocalLedger({profile:"daniel",scope:"lab",indexedDB,encrypted:encryptedOptions("unlock")});t.after(()=>cache.close());
+ const state=await cache.load(),password="synthetic archive recovery phrase",args={password,expectedGeneration:state.generation,confirmation:"export-synthetic-device-recovery"};
+ await assert.rejects(x.a.prepareDeviceRecovery(args),/Explicit/);
+ const bundle=await a.prepareDeviceRecovery(args),file=new File([bundle.text],bundle.id);
+ const recovered=await inspectLabRecoveryBundle({file,password,profile:"daniel",expectedId:bundle.id});
+ assert.deepEqual(recovered.state,state);assert(recovered.receipt.archive);
+ await a.synchronize();await assert.rejects(a.verifyDeviceRecovery({file,password,expectedId:bundle.id,expectedGeneration:state.generation}),/changed/);
+ assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,94000);
+});
