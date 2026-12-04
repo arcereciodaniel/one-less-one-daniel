@@ -184,7 +184,9 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.locator("#manageModulesBtn").click();await page.locator("#modulesDialog").waitFor({state:"visible"});await page.locator('[data-profile-module="capital"]').check();await page.waitForFunction(()=>!document.querySelector('#nav [data-view="capital"]').hidden);await page.locator("#modulesDialog [data-close]").click();
  await page.locator('#nav [data-view="capital"]').click();await page.locator("#capital-name").fill("Meta prueba");await page.locator("#capital-target").fill("10000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"capital")).capitalForm?.reserves.length===1);
- await page.locator("#profileContent p").filter({hasText:"Meta prueba · CRC"}).waitFor({state:"visible"});
+ await page.getByRole("progressbar",{name:"Avance de Meta prueba"}).waitFor();
+ await page.locator("#capital-kind").selectOption("updateReserve");await page.locator("#capital-target").fill("15000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('progress[aria-label="Avance de Meta prueba"]')?.max===15000);
  await page.locator("#capital-kind").selectOption("reserveTransfer");await page.locator("#capital-amount").fill("1000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394400);
  await page.locator('#nav [data-view="projects"]').click();await page.locator("#capital-name").fill("Proyecto prueba");await page.locator("#capital-budget").fill("5000");await page.getByRole("button",{name:"Guardar",exact:true}).click();
@@ -195,6 +197,10 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===394000);
  await page.locator('#nav [data-view="projects"]').click();await page.locator("#capital-kind").selectOption("createPlan");await page.locator("#capital-name").fill("Previsión prueba");await page.locator("#capital-amount").fill("1000");await page.locator("#capital-dueDate").fill("2026-12-20");await page.getByRole("button",{name:"Guardar",exact:true}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"projects")).capitalForm?.projects[0]?.plans[0]?.remaining===1000);
+ await page.getByText("Previsión prueba · 2026-12-20",{exact:false}).waitFor();
+ await page.locator("#capital-kind").selectOption("updatePlan");await page.locator("#capital-amount").fill("1200");await page.getByRole("button",{name:"Guardar",exact:true}).click();
+ await page.getByText("Previsión prueba · 2026-12-20 · Previsto CRC 1200",{exact:false}).waitFor();
+
  await page.locator('#nav [data-view="shared"]').click();await page.locator("#special-kind").selectOption("createGroup");await page.locator("#special-name").fill("Grupo prueba");await page.locator("#special-amount").fill("3000");await page.locator("#special-selfAmount").fill("1000");
  await page.getByRole("textbox",{name:"Persona del grupo"}).nth(0).fill("Persona A");await page.getByRole("textbox",{name:"Persona del grupo"}).nth(1).fill("Persona B");await page.getByRole("spinbutton",{name:"Parte del participante"}).nth(0).fill("1000");await page.getByRole("spinbutton",{name:"Parte del participante"}).nth(1).fill("1000");await page.getByRole("button",{name:"Guardar operación"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"shared")).specializedForm?.groups[0]?.remaining===2000);
