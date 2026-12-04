@@ -1,5 +1,6 @@
 // F2.4: isolated IndexedDB cache and durable pending snapshot.
  // No direct network, credentials, migration or production integration.
+import {unlockLabVault} from "./encrypted-vault.mjs";
 import {openEncryptedLabStore} from "./encrypted-ledger-store.mjs";
 const LIMIT=2*1024*1024, enc=new TextEncoder();
 const ensure=(ok,msg)=>{if(!ok)throw Error(msg)};
@@ -15,6 +16,49 @@ function validRaw(raw){
 async function digest(raw){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(raw))),x=>x.toString(16).padStart(2,"0")).join("")}
 const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error("IndexedDB request failed"))});
 function done(tx){return new Promise((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||Error("IndexedDB transaction aborted"));tx.onerror=()=>{ /* onabort supplies terminal failure */ };})}
+
+function validateStateFor(s,profile,scope,allowArchive){
+  ensure(obj(s)&&s.profile===profile&&s.scope===scope&&s.format===1&&validRevision(s.revision)&&validRevision(s.generation),"Local cache identity or structure mismatch");
+  ensure(s.revision===0?s.confirmed===null&&s.digest===null:typeof s.confirmed==="string"&&/^[a-f0-9]{64}$/.test(s.digest),"Invalid confirmed snapshot");
+  ensure(s.pending===null||obj(s.pending)&&validId(s.pending.id)&&s.pending.parent===s.revision&&typeof s.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(s.pending.digest)&&typeof s.pending.inFlight==="boolean","Invalid pending snapshot");
+  ensure(s.queued==null||obj(s.queued)&&s.pending?.inFlight===true&&validId(s.queued.id)&&s.queued.id!==s.pending.id&&typeof s.queued.raw==="string"&&/^[a-f0-9]{64}$/.test(s.queued.digest),"Invalid queued draft");
+  if(s.reconciliationArchive!==undefined){
+   const a=s.reconciliationArchive;
+   ensure(allowArchive&&obj(a)&&a.format===1&&validRevision(a.generation)&&a.generation<s.generation&&validRevision(a.revision)&&a.revision>0&&a.revision<s.revision&&typeof a.confirmed==="string"&&/^[a-f0-9]{64}$/.test(a.digest)&&obj(a.pending)&&a.pending.parent===a.revision&&a.pending.inFlight===false&&validId(a.pending.id)&&typeof a.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(a.pending.digest),"Invalid reconciliation archive");
+  }
+  return s;
+ }
+
+async function verifyStateBytes(s){
+  if(s.confirmed!==null){validRaw(s.confirmed);ensure(await digest(s.confirmed)===s.digest,"Confirmed cache integrity failure")}
+  if(s.pending){validRaw(s.pending.raw);ensure(await digest(s.pending.raw)===s.pending.digest,"Pending cache integrity failure")}
+  if(s.queued){validRaw(s.queued.raw);ensure(await digest(s.queued.raw)===s.queued.digest,"Queued cache integrity failure")}
+  if(s.reconciliationArchive){
+   const a=s.reconciliationArchive;validRaw(a.confirmed);validRaw(a.pending.raw);
+   ensure(await digest(a.confirmed)===a.digest&&await digest(a.pending.raw)===a.pending.digest,"Reconciliation archive integrity failure");
+  }
+  return s;
+ }
+
+// A complete encrypted recovery package is distinct from the existing
+// ledger-only export. No provider, live restore or independent-storage claim.
+const BUNDLE_LIMIT=10*1024*1024;
+function bundleId(profile,sha){return "olo-"+profile+"-lab-"+sha+".olo-device-recovery.json"}
+export async function inspectLabRecoveryBundle({file,password,profile,expectedId}={}){
+ ensure(["daniel","glory"].includes(profile)&&typeof expectedId==="string","Explicit Lab recovery identity required");
+ ensure(file&&file.name===expectedId&&Number.isSafeInteger(file.size)&&file.size>0&&file.size<=BUNDLE_LIMIT&&typeof file.arrayBuffer==="function","Invalid recovery file");
+ const bytes=await file.arrayBuffer();ensure(bytes.byteLength===file.size,"Recovery file size changed");
+ const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+ ensure(enc.encode(text).length===bytes.byteLength,"Invalid recovery encoding");
+ const sha=await digest(text);ensure(expectedId===bundleId(profile,sha),"Recovery file digest mismatch");
+ let e;try{e=JSON.parse(text)}catch{throw Error("Invalid recovery package")}
+ ensure(obj(e)&&validRevision(e.generation)&&e.scope==="lab"&&e.profile===profile,"Invalid recovery identity");
+ const vault=await unlockLabVault({profile,scope:"lab",password,salt:e.salt});
+ try{
+  const state=await verifyStateBytes(validateStateFor(await vault.open(e,{expectedGeneration:e.generation}),profile,"lab",true));
+  return {state,receipt:{id:expectedId,sha256:sha,profile,scope:"lab",generation:state.generation,revision:state.revision,pending:!!state.pending,queued:!!state.queued,archive:!!state.reconciliationArchive,verified:true,independent:false,restoreAllowed:false}};
+ }finally{vault.lock()}
+}
 export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexedDB,encrypted}={}){
  ensure(["daniel","glory"].includes(profile)&&["production","lab"].includes(scope),"Invalid local identity");
  ensure(indexedDB&&typeof indexedDB.open==="function","IndexedDB unavailable");
@@ -37,17 +81,7 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
  let closed=false;
  function close(){closed=true;if(encryptedStore)encryptedStore.close();else db.close()}
  if(db)db.onversionchange=close;
- function validateState(s){
-  ensure(obj(s)&&s.profile===profile&&s.scope===scope&&s.format===1&&validRevision(s.revision)&&validRevision(s.generation),"Local cache identity or structure mismatch");
-  ensure(s.revision===0?s.confirmed===null&&s.digest===null:typeof s.confirmed==="string"&&/^[a-f0-9]{64}$/.test(s.digest),"Invalid confirmed snapshot");
-  ensure(s.pending===null||obj(s.pending)&&validId(s.pending.id)&&s.pending.parent===s.revision&&typeof s.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(s.pending.digest)&&typeof s.pending.inFlight==="boolean","Invalid pending snapshot");
-  ensure(s.queued==null||obj(s.queued)&&s.pending?.inFlight===true&&validId(s.queued.id)&&s.queued.id!==s.pending.id&&typeof s.queued.raw==="string"&&/^[a-f0-9]{64}$/.test(s.queued.digest),"Invalid queued draft");
-  if(s.reconciliationArchive!==undefined){
-   const a=s.reconciliationArchive;
-   ensure(encryptedStore&&obj(a)&&a.format===1&&validRevision(a.generation)&&a.generation<s.generation&&validRevision(a.revision)&&a.revision>0&&a.revision<s.revision&&typeof a.confirmed==="string"&&/^[a-f0-9]{64}$/.test(a.digest)&&obj(a.pending)&&a.pending.parent===a.revision&&a.pending.inFlight===false&&validId(a.pending.id)&&typeof a.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(a.pending.digest),"Invalid reconciliation archive");
-  }
-  return s;
- }
+ const validateState=s=>validateStateFor(s,profile,scope,!!encryptedStore);
  // All state changes read and write within one IndexedDB transaction.
  // No asynchronous crypto/network operation inside a transaction.
  async function transact(mode,fn){
@@ -75,16 +109,7 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
    return change===undefined?s:change;
   }catch(e){try{tx.abort()}catch{}await end.catch(()=>{});throw e}
  }
- async function verifyState(s){
-  if(s.confirmed!==null){validRaw(s.confirmed);ensure(await digest(s.confirmed)===s.digest,"Confirmed cache integrity failure")}
-  if(s.pending){validRaw(s.pending.raw);ensure(await digest(s.pending.raw)===s.pending.digest,"Pending cache integrity failure")}
-  if(s.queued){validRaw(s.queued.raw);ensure(await digest(s.queued.raw)===s.queued.digest,"Queued cache integrity failure")}
-  if(s.reconciliationArchive){
-   const a=s.reconciliationArchive;validRaw(a.confirmed);validRaw(a.pending.raw);
-   ensure(await digest(a.confirmed)===a.digest&&await digest(a.pending.raw)===a.pending.digest,"Reconciliation archive integrity failure");
-  }
-  return s;
- }
+ const verifyState=verifyStateBytes;
  async function load(){return verifyState(await transact("readonly",x=>x))}
  const next=s=>{ensure(s.generation<Number.MAX_SAFE_INTEGER,"Generation exhausted");return s.generation+1};
  function expected(s,g){ensure(validRevision(g)&&s.generation===g,"Local state changed; reload before editing")}
@@ -169,5 +194,26 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
    return {...s,pending:{...p,inFlight:false},generation:next(s)};
   });
  }
- return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,stageReconciliation,releaseSuperseded,close});
+ async function prepareRecoveryBundle({password,expectedGeneration}={}){
+  ensure(encryptedStore&&scope==="lab","Encrypted Lab recovery required");
+  const snapshot=await load();expected(snapshot,expectedGeneration);
+  ensure(snapshot.confirmed!==null||snapshot.pending,"Empty device recovery");
+  const vault=await unlockLabVault({profile,scope,password});
+  let text;
+  try{text=JSON.stringify(await vault.seal(snapshot))}finally{vault.lock()}
+  ensure(enc.encode(text).length<=BUNDLE_LIMIT,"Recovery package exceeds limits");
+  const sha=await digest(text),latest=await load();
+  expected(latest,expectedGeneration);ensure(JSON.stringify(latest)===JSON.stringify(snapshot),"Local state changed");
+  return {id:bundleId(profile,sha),text,sha256:sha,generation:expectedGeneration,verified:false,independent:false,restoreAllowed:false};
+ }
+ async function verifyRecoveryBundle({file,password,expectedId,expectedGeneration}={}){
+  ensure(encryptedStore&&scope==="lab","Encrypted Lab recovery required");
+  const snapshot=await load();expected(snapshot,expectedGeneration);
+  const result=await inspectLabRecoveryBundle({file,password,profile,expectedId});
+  ensure(JSON.stringify(snapshot)===JSON.stringify(result.state),"Recovery file differs from complete device state");
+  const latest=await load();expected(latest,expectedGeneration);
+  ensure(JSON.stringify(latest)===JSON.stringify(snapshot),"Local state changed");
+  return result.receipt;
+ }
+ return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,stageReconciliation,releaseSuperseded,prepareRecoveryBundle,verifyRecoveryBundle,close});
 }
