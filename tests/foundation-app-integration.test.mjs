@@ -403,3 +403,19 @@ test("F5.2.6d: future period scenario starts from actual cash, excludes current 
  assert.equal(v.futurePlan.baseCRC,99000);assert.deepEqual(v.futurePlan.rows,[{date:"2026-12-14",period:"f1",incomeCRC:30000,expenseCRC:10000,endingCRC:119000},{date:"2026-12-28",period:"f2",incomeCRC:0,expenseCRC:10200,endingCRC:108800}]);assert.equal((await x.a.view(asOf)).generation,v.generation);
  const y=await x.open({indexedDB:new IDBFactory()});delete l.settings.fxSell;await seed(y,JSON.stringify(l));const q=await y.view(asOf,{modules:{future:true}},"future");assert.equal(q.futurePlan.rows[0].endingCRC,120000);assert.equal(q.futurePlan.rows[1].endingCRC,null);
 });
+
+test("F5.2.6e: shared USD display withholds missing or inconsistent current rate without changing historical amounts",async t=>{
+ const x=await setup(t);
+ for(const [buy,sell,expected] of [[490,510,500],[490,undefined,null],[510,490,null],[true,510,null]]){
+  const a=await x.open({indexedDB:new IDBFactory()}),l=fixture();l.settings.fxBuy=buy;l.settings.fxSell=sell;
+  l.movements=[{...movement("synthetic-historical-fx",10),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf,seq:1}];
+  await seed(a,JSON.stringify(l));const v=await a.view(asOf,{displayCurrency:"USD"},"movements");
+  assert.equal(v.displayRate,expected);assert.equal(v.financial.operatingBalance.evidenceCRC,95000);assert.deepEqual(v.moduleView.rows[0].slice(4),[{amount:10,currency:"USD"},{amount:5000,currency:"CRC"}]);
+ }
+});
+test("F5.2.6e: malformed assignment is not a zero plan or a fabricated future balance",async t=>{
+ const x=await setup(t),l=fixture();l.periods[0].categoryBudgets.food=null;
+ l.periods.push({key:"f1",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,opening:null,categoryBudgets:{food:""}});
+ await seed(x.a,JSON.stringify(l));const d=await x.a.view(asOf),p=await x.a.view(asOf,{},"plan"),f=await x.a.view(asOf,{modules:{future:true}},"future");
+ assert.equal(d.dashboard.budget[0].plan,null);assert.equal(d.dashboard.budgetRemaining,null);assert.equal(p.budgetForm.rows[0].remainingCRC,null);assert.equal(f.futurePlan.rows[0].endingCRC,null);
+});

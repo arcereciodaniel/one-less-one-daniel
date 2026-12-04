@@ -31,3 +31,12 @@ test("F5.1: isolated development workflow checks gate without any deploy step or
  assert.match(wf,/node scripts\/check-foundation-release\.mjs --assert-blocked/);
  assert.doesNotMatch(wf,/\b(?:pages|contents|id-token|deployments): write|uses:.*(?:deploy|upload-pages-artifact)|wrangler deploy/i);
 });
+
+test("F5.2.6e: parity report maps every incomplete area to release blockers without authorizing live Lab",()=>{
+ const r=releaseReadiness(),p=r.functionalParity;
+ assert.equal(p.reference.technical+p.reference.browser,175);
+ assert.equal(p.areas.length,11);assert.equal(new Set(p.areas.map(x=>x.id)).size,11);
+ assert(p.areas.every(x=>x.status==="partial"&&x.verified&&x.missing&&x.requirements.length&&x.requirements.every(id=>REQUIREMENTS.some(r=>r.id===id))));
+ assert.equal(p.fullParity,false);assert.equal(p.productionReplacementAllowed,false);assert.equal(p.liveLabActivationAllowed,false);assert.equal(p.syntheticInfrastructureDevelopmentAllowed,true);
+ p.areas.length=0;p.fullParity=true;assert.equal(releaseReadiness().functionalParity.areas.length,11);assert.equal(releaseReadiness().releaseAllowed,false);
+});

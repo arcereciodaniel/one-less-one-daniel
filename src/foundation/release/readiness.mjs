@@ -1,3 +1,4 @@
+import {parityReport} from "./functional-parity.mjs";
 // F5.1 — fail-closed Foundation release policy.
 // This module deliberately has no approval path until verified evidence,
 // deployment isolation and a real release authorization mechanism exist.
@@ -16,11 +17,11 @@ export const DEVELOPMENT=Object.freeze([
  item("DEV-04","F4","Profiles","rehearsed","Two synthetic profiles, independent preferences and encrypted review copies.","Actual private migration and acceptance are REL-10 to REL-12.")
 ]);
 export const REQUIREMENTS=Object.freeze([
- item("REL-01","F5.2","Core workflows","partial","Shared shell exposes read-only module views; restricted cash append exists only in service.","Real forms for income/expense edit, delete, split, templates, accounts, reconciliation, mobile capture, regression against V12 and Glory."),
- item("REL-02","F5.2","Budget","partial","Original assignments and partial expense audit; no full editing or available/remaining forecast.","Independent period budgets, category operations, historical attribution, planned vs actual, and parity tests without rewriting history."),
- item("REL-03","F5.2","Specialized modules","partial","Debt, collections, goals, projects and future views expose recorded bases or legacy estimates.","Validated complete debt/card/collection/goal/project/future/scenario/simulator operations and cross-module accounting; preserve existing capabilities."),
+ item("REL-01","F5.2","Core workflows","partial","Shared shell supports restricted ordinary create/edit/delete, splits, filters, pagination and manual mobile draft. Historical/linked workflows remain incomplete.","Real forms for income/expense edit, delete, split, templates, accounts, reconciliation, mobile capture, regression against V12 and Glory."),
+ item("REL-02","F5.2","Budget","partial","Manual current/future allocations, future period continuation and bounded income scheduling; historical/automatic administration incomplete.","Independent period budgets, category operations, historical attribution, planned vs actual, and parity tests without rewriting history."),
+ item("REL-03","F5.2","Specialized modules","partial","New single-currency debts/reserves, grouped collections, project commitments and limited future scenarios; legacy operations and full financial parity incomplete.","Validated complete debt/card/collection/goal/project/future/scenario/simulator operations and cross-module accounting; preserve existing capabilities."),
  item("REL-04","F5.2","Financial integrity","partial","Strict recorded FX and partial cash/budget audit; debt statements and other domains incomplete.","Independent expected-value tests across all domains; resolve or explicitly retain ambiguous records without inventing data; reconcile authorized histories."),
- item("REL-05","F5.2","Interface and performance","partial","V12 header/CSS reused; legacy reconstruction visually compared, new dashboard is not complete.","Full original charts, forms, centered navigation, responsive light/dark, accessible controls and measured real-device performance."),
+ item("REL-05","F5.2","Interface and performance","partial","V12 header/CSS reused; legacy reconstruction compared, shared-shell mobile smoke tests passed. Original charts, full UX and real device performance incomplete.","Full original charts, forms, centered navigation, responsive light/dark, accessible controls and measured real-device performance."),
  item("REL-06","F5.3","Live identity and isolation","missing","Cloudflare and Google provider responses simulated; no deployment entrypoint.","Separate actual Lab origin and databases, verified Google subjects, session expiry/logout, CSRF and rate limits, security review and no production bindings."),
  item("REL-07","F5.3","Synchronization","partial","Bounded cumulative snapshot transport; conflicts preserved but no operation-level reconciliation.","Durable operation identity, retry/idempotency, conflict resolution, cross-device integrity and capacity tests."),
  item("REL-08","F5.3","Offline security","missing","Plaintext IndexedDB; local access requires session check; fake/offline transport tests only.","Encrypted device cache, secure offline unlock, revocation/device lifecycle, safe eviction and pending-write recovery tested on real devices."),
@@ -37,7 +38,7 @@ export function releaseReadiness(){
  // any of these requirements. Future evidence verifier must be implemented
  // and independently reviewed before adding an authorization path.
  const blockers=REQUIREMENTS.map(r=>({...r}));
- return {format:1,reference:structuredClone(REFERENCE),development:DEVELOPMENT.map(r=>({...r})),requirements:blockers,counts:{critical:blockers.length,partial:blockers.filter(r=>r.status==="partial").length,missing:blockers.filter(r=>r.status==="missing").length,releaseVerified:0},releaseAllowed:false,labDeploymentAllowed:false,privateImportAllowed:false,productionWriteAllowed:false,reason:"Foundation release evidence and authorization mechanism not implemented"};
+ return {format:1,reference:structuredClone(REFERENCE),functionalParity:parityReport(),development:DEVELOPMENT.map(r=>({...r})),requirements:blockers,counts:{critical:blockers.length,partial:blockers.filter(r=>r.status==="partial").length,missing:blockers.filter(r=>r.status==="missing").length,releaseVerified:0},releaseAllowed:false,labDeploymentAllowed:false,privateImportAllowed:false,productionWriteAllowed:false,reason:"Foundation release evidence and authorization mechanism not implemented"};
 }
 export function requireReleaseAuthorization(){
  const report=releaseReadiness();
