@@ -108,6 +108,24 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
     rename.onclick=()=>commit({kind:"renameCategory",categoryId:cat.id,name:input.value},note,rename);archive.onclick=()=>{if(document.defaultView.confirm("¿Archivar esta categoría sin referencias?"))commit({kind:"archiveCategory",categoryId:cat.id},note,archive)};line.append(input,rename,archive,note)}
    details.append(line)}
   body.append(details);
+  const cal=model.calendar;if(!cal)return;
+  const planning=el("details",undefined,"card");planning.append(el("summary","Períodos e ingresos programados"));
+  if(cal.next){const p=cal.next,button=el("button","Crear siguiente período","btn secondary"),msg=el("p","","muted");planning.append(el("p","Siguiente: "+p.budgetMonth+" · Q"+p.fortnight+" · "+p.date),button,msg);button.onclick=()=>commit({kind:"appendPeriod",expectedKey:p.key},msg,button)}
+  else planning.append(el("p","No se puede extender automáticamente el calendario. Revisá las fechas de los períodos existentes.","muted"));
+  const schedule=el("form"),sg=el("div",undefined,"form-grid");schedule.append(el("h2","Programar ingresos futuros"),sg);
+  const cat=field(sg,"schedule-category","Categoría de ingreso","select"),frequency=field(sg,"schedule-frequency","Frecuencia","select"),start=field(sg,"schedule-start","Primera fecha","input"),end=field(sg,"schedule-end","Última fecha","input"),amt=field(sg,"schedule-amount","Monto por pago","input"),currency=field(sg,"schedule-currency","Moneda","select");
+  for(const c of cal.categories)opt(cat,c.id,c.name);
+  for(const [k,l] of [["once","Una vez"],["weekly","Semanal"],["biweekly","Cada 2 semanas"],["monthly","Mensual"]])opt(frequency,k,l);
+  for(const n of [start,end]){n.type="date";n.required=true}amt.type="number";amt.min=".01";amt.step=".01";amt.required=true;opt(currency,"CRC","CRC");opt(currency,"USD","USD");
+  const preview=el("button","Revisar programación","btn secondary"),confirm=el("button","Confirmar programación","btn"),out=el("p","","muted");preview.type="submit";confirm.type="button";confirm.disabled=true;out.setAttribute("role","status");schedule.append(preview,confirm,out);
+  let prepared=null;function invalidate(){prepared=null;confirm.disabled=true;out.textContent=""}schedule.oninput=invalidate;schedule.onchange=invalidate;
+  const command=()=>({kind:"scheduleIncome",categoryId:cat.value,frequency:frequency.value,start:start.value,end:frequency.value==="once"?start.value:end.value,amount:Number(amt.value),currency:currency.value});
+  function once(){end.parentElement.hidden=frequency.value==="once";end.required=frequency.value!=="once"}frequency.onchange=once;once();
+  schedule.onsubmit=async e=>{e.preventDefault();if(busy||closed)return;busy=true;preview.disabled=true;try{const c=command(),r=await app.previewIncome({command:c,asOf});if(!closed&&JSON.stringify(c)===JSON.stringify(command())){prepared={command:c,generation:r.generation};out.textContent=r.rows.map(x=>x.period+": "+x.currency+" "+x.amount+" ("+x.dates.join(", ")+")").join(" · ");confirm.disabled=r.generation!==generation}}catch(e){if(/authorization|locked/i.test(e.message))lock();else out.textContent=e.message}finally{busy=false;preview.disabled=false}};
+  confirm.onclick=()=>{if(prepared&&prepared.generation===generation&&JSON.stringify(prepared.command)===JSON.stringify(command()))commit(prepared.command,out,confirm)};
+  planning.append(schedule);
+  for(const r of cal.scheduled)planning.append(el("p",r.name+" · "+r.period+" · "+r.currency+" "+r.amount+" · "+r.dates.join(", "),"muted"));
+  planning.append(el("p","Solo previsiones en períodos futuros existentes. No registra depósitos ni modifica ingresos históricos o asignaciones previas.","muted"));body.append(planning);
  }
  function renderSpecialized(){
   const m=snapshot.specializedForm;if(!m)return;

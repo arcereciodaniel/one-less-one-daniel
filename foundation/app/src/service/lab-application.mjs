@@ -8,6 +8,7 @@ import {createProfileContext,resolveProfilePreferences} from "../profile/profile
 import {moduleReadModel} from "./module-read-model.mjs";
 import {applySpecialized,specializedModel} from "./specialized-operations.mjs";
 import {applyCapital,capitalModel,mobileDraft} from "./capital-operations.mjs";
+import {nextPeriod,calendarModel,incomePreview,applyIncomeSchedule} from "./budget-calendar.mjs";
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 const obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
 const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
@@ -148,7 +149,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
   const configuration=resolveProfilePreferences({context,ledger,preferences});
   const moduleView=requestedModule!=="dashboard"&&configuration.visibleModules.includes(requestedModule)?moduleReadModel({ledger,configuration,engine,audit,asOf,module:requestedModule,movementQuery}):null;
-  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?budgetReadModel(ledger,audit,asOf):null,capitalForm:["capital","projects"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?capitalModel(ledger,asOf,requestedModule):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
+  const result={...summary(s),configuration,moduleView,cashForm:requestedModule==="movements"?cashInput(ledger,asOf):null,budgetForm:requestedModule==="plan"?{...budgetReadModel(ledger,audit,asOf),calendar:calendarModel(ledger,asOf,configuration.payDays)}:null,capitalForm:["capital","projects"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?capitalModel(ledger,asOf,requestedModule):null,specializedForm:["debts","shared"].includes(requestedModule)&&configuration.visibleModules.includes(requestedModule)?specializedModel(ledger,asOf,requestedModule):null,dashboard:requestedModule==="dashboard"?dashboardReadModel(ledger,engine,audit,asOf):null,displayRate:engine.currentRates().ref,financial:{operatingBalance:audit.operatingBalance,budget:audit.budget,debt:audit.debt,findings:audit.findings,legacyProjection:engine.allProjectedRows(),financialAuditComplete:false}};
   await authorized();return result;
  }
  // Exact source bytes, explicit empty-cache rehearsal only. No automatic migration.
@@ -215,13 +216,32 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
   return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
  }
+ async function previewIncome({command,asOf}={}){
+  check(dateOK(asOf),"Invalid audit date");const s=await state();check(working(s)!==null,"Empty Lab ledger");
+  const ledger=parse(working(s));requireAudit(ledger,asOf);
+  const actor=await authorize(),context=createProfileContext({actor,scope});check(context.profile===profile,"Lab authorization required");
+  const pay=resolveProfilePreferences({context,ledger}).payDays;
+  const rows=incomePreview(ledger,command,asOf,pay,(a,c,t)=>explicitPlanCRC(ledger,a,c,t));
+  await authorized();return {generation:s.generation,rows,plannedOnly:true};
+ }
  async function budgetCommand({command,expectedGeneration,asOf}={}){
   check(obj(command)&&dateOK(asOf),"Invalid budget command");
   const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
   const ledger=parse(working(s)),before=auditFinancialLedger({ledger,asOf});requireAudit(ledger,asOf);
   const at=clock();check(typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at,"Invalid creation timestamp");
   let entry;
-  if(command.kind==="assign"){
+  if(command.kind==="appendPeriod"||command.kind==="scheduleIncome"){
+   const actor=await authorize(),context=createProfileContext({actor,scope});check(context.profile===profile,"Lab authorization required");
+   const pay=resolveProfilePreferences({context,ledger}).payDays;
+   if(command.kind==="appendPeriod"){
+    check(Object.keys(command).every(k=>["kind","expectedKey"].includes(k)),"Invalid period command");
+    const p=nextPeriod(ledger,asOf,pay);check(command.expectedKey===p.key,"Period preview changed; refresh");
+    ledger.periods.push(p);entry={kind:"appendPeriod",at,before:null,after:p};
+   }else{
+    const rows=incomePreview(ledger,command,asOf,pay,(a,c,t)=>explicitPlanCRC(ledger,a,c,t));applyIncomeSchedule(ledger,command,rows);
+    entry={kind:"scheduleIncome",at,categoryId:command.categoryId,frequency:command.frequency,before:null,after:rows};
+   }
+  }else if(command.kind==="assign"){
    check(Object.keys(command).every(k=>["kind","period","categoryId","amount","currency"].includes(k)),"Unsupported assignment fields");
    const ps=ledger.periods.filter(p=>budgetKey(p)===command.period),cs=ledger.categories.filter(c=>c.id===command.categoryId);
    check(ps.length===1&&cs.length===1&&manualAssignment(ps[0],cs[0],asOf),"Only manual current or future ordinary assignments can be edited");
@@ -320,5 +340,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,prepareBackup,verifyBackup,lock});
 }

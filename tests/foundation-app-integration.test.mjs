@@ -308,3 +308,41 @@ test("F5.2.6: monthly budget remainder is independent of cash and withholds inva
  const x=await setup(t);await seed(x.a);await add(x.a,movement());const v=await x.a.view(asOf);
  assert.equal(v.dashboard.budgetRemaining,19000);assert.equal(v.financial.operatingBalance.evidenceCRC,99000);
 });
+
+test("F5.2.6b: profile-specific future period continuation preserves history and cannot change operating cash",async t=>{
+ const x=await setup(t);
+ for(const profile of ["daniel","glory"]){
+  x.actor(profile);const a=profile==="daniel"?x.a:await x.open({profile}),l=fixture();
+  if(profile==="glory"){l.periods[0].date="2026-11-30";l.settings.payDays={first:15,second:30}}
+  await seed(a,JSON.stringify(l));const v=await a.view(asOf,{},"plan"),next=v.budgetForm.calendar.next;
+  assert.equal(next.date,profile==="daniel"?"2026-12-14":"2026-12-15");assert.equal(next.key,"2026-12-Q2");
+  await a.budgetCommand({command:{kind:"appendPeriod",expectedKey:next.key},expectedGeneration:v.generation,asOf});
+  const w=await a.view(asOf,{},"plan");assert.equal(w.financial.operatingBalance.evidenceCRC,100000);assert.equal(w.budgetForm.periods.length,2);
+  assert.equal(w.budgetForm.calendar.next.date,profile==="daniel"?"2026-12-28":"2026-12-30");
+  await assert.rejects(a.budgetCommand({command:{kind:"appendPeriod",expectedKey:next.key},expectedGeneration:w.generation,asOf}),/preview changed/);
+  const password="synthetic calendar backup "+profile,p=await a.prepareBackup({password,expectedGeneration:w.generation}),r=await backup.verifyFile({file:new File([p.text],p.id),password,profile,scope:"lab",expectedId:p.id}),saved=JSON.parse(r.raw);
+  assert.deepEqual(saved.periods[0],l.periods[0]);assert.equal(saved.periods[1].opening,null);assert.deepEqual(saved.movements,[]);
+ }
+});
+test("F5.2.6b: recurring income preview groups future dates only, does not record cash, rejects overwrite",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"salary",name:"Salary",type:"Ingreso"});await seed(x.a,JSON.stringify(l));
+ const a=x.a,cmd=async command=>a.budgetCommand({command,expectedGeneration:(await a.view(asOf)).generation,asOf});
+ await cmd({kind:"appendPeriod",expectedKey:"2026-12-Q2"});await cmd({kind:"appendPeriod",expectedKey:"2027-01-Q1"});await cmd({kind:"appendPeriod",expectedKey:"2027-01-Q2"});
+ const c={kind:"scheduleIncome",categoryId:"salary",amount:100,currency:"USD",start:"2026-12-14",end:"2027-01-11",frequency:"weekly"};
+ const p=await a.previewIncome({command:c,asOf});assert.deepEqual(p.rows,[{period:"2026-12-Q2",dates:["2026-12-14","2026-12-21"],amount:200,currency:"USD"},{period:"2027-01-Q1",dates:["2026-12-28","2027-01-04","2027-01-11"],amount:300,currency:"USD"}]);
+ assert.equal((await a.view(asOf)).generation,p.generation);await a.budgetCommand({command:c,expectedGeneration:p.generation,asOf});
+ const v=await a.view(asOf,{},"plan");assert.equal(v.financial.operatingBalance.evidenceCRC,100000);
+ assert.equal(v.budgetForm.rows.find(r=>r.period==="2026-12-Q2"&&r.categoryId==="salary").planCRC,98000);
+ assert.equal(v.budgetForm.calendar.scheduled.length,2);assert.equal(v.budgetForm.rows.find(r=>r.period==="2026-12-Q2"&&r.categoryId==="salary").editable,false);
+ await assert.rejects(a.previewIncome({command:c,asOf}),/protected/);
+ await assert.rejects(cmd({kind:"assign",period:"2026-12-Q2",categoryId:"salary",amount:1,currency:"CRC"}),/Only manual/);
+ assert.equal((await a.synchronize()).status,"synced");
+ const other=await x.open({indexedDB:new IDBFactory()});await other.synchronize();assert.deepEqual((await other.view(asOf,{},"plan")).budgetForm.calendar.scheduled,v.budgetForm.calendar.scheduled);
+});
+test("F5.2.6b: irregular calendar, past dates, existing manual allocation and missing future periods are protected",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"salary",name:"Salary",type:"Ingreso"});l.settings.payDays={first:1,second:16};await seed(x.a,JSON.stringify(l));
+ const a=x.a,v=await a.view(asOf,{},"plan");assert.equal(v.budgetForm.calendar.next,null);
+ await assert.rejects(a.budgetCommand({command:{kind:"appendPeriod",expectedKey:"2026-12-Q2"},expectedGeneration:v.generation,asOf}),/original calendar/);
+ const c={kind:"scheduleIncome",categoryId:"salary",amount:100,currency:"CRC",start:asOf,end:asOf,frequency:"once"};
+ await assert.rejects(a.previewIncome({command:c,asOf}),/Future schedule/);assert.equal((await a.view(asOf)).generation,v.generation);
+});
