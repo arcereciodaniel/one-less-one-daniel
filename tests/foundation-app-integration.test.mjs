@@ -419,3 +419,41 @@ test("F5.2.6e: malformed assignment is not a zero plan or a fabricated future ba
  await seed(x.a,JSON.stringify(l));const d=await x.a.view(asOf),p=await x.a.view(asOf,{},"plan"),f=await x.a.view(asOf,{modules:{future:true}},"future");
  assert.equal(d.dashboard.budget[0].plan,null);assert.equal(d.dashboard.budgetRemaining,null);assert.equal(p.budgetForm.rows[0].remainingCRC,null);assert.equal(f.futurePlan.rows[0].endingCRC,null);
 });
+
+const encryptedOptions=(mode,password="synthetic-device-passphrase-only")=>({confirmation:"synthetic-lab-only",mode,password});
+test("F5.3.3: encrypted service preserves financial results, historical FX and pending edits across lock and reopen",async t=>{
+ const x=await setup(t),idb=new IDBFactory(),a=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("create")});
+ await seed(a,JSON.stringify(fixture(),null,2));assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,100000);
+ await add(a,{...movement("synthetic-encrypted-usd",10),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf});
+ const v=await a.view(asOf,{},"movements");assert.equal(v.financial.operatingBalance.evidenceCRC,95000);assert(v.pending);
+ a.lock();
+ await assert.rejects(x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock","wrong-synthetic-passphrase")}),/authentication/);
+ const b=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock")});
+ const recovered=await b.view(asOf,{},"movements");assert.deepEqual(recovered,v);
+ // Legacy rehearsal is a separate empty store, not a fallback on unlock failure.
+ const plain=await x.open({indexedDB:idb});assert((await plain.view(asOf)).empty);
+ assert.equal((await b.synchronize()).status,"synced");assert.equal(count(x.d),1);assert.equal(count(x.g),0);
+ assert.equal((await b.view(asOf)).financial.operatingBalance.evidenceCRC,95000);
+});
+test("F5.3.3: encrypted service keeps queued edits and retries lost receipt without duplicate revision",async t=>{
+ const x=await setup(t),idb=new IDBFactory(),a=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("create")});
+ await seed(a);assert.equal((await a.synchronize()).status,"synced");
+ await add(a,movement("synthetic-enc-first",1000));
+ x.hook(async()=>{await add(a,movement("synthetic-enc-next",2000))});x.drop();
+ assert.equal((await a.synchronize()).status,"connection");assert.equal(count(x.d),2);
+ const before=await a.view(asOf);assert(before.pending&&before.queued);assert.equal(before.financial.operatingBalance.evidenceCRC,97000);
+ a.lock();const b=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock")});
+ assert.deepEqual(await b.view(asOf),before);
+ assert.equal((await b.synchronize()).status,"pending");assert.equal(count(x.d),2);
+ assert.equal((await b.synchronize()).status,"synced");assert.equal(count(x.d),3);
+ const after=await b.view(asOf);assert(!after.pending&&!after.queued);assert.equal(after.financial.operatingBalance.evidenceCRC,97000);
+});
+test("F5.3.3: encrypted service remains online-authorized and fails closed on invalid configuration",async t=>{
+ const x=await setup(t),idb=new IDBFactory();
+ await assert.rejects(x.open({indexedDB:idb,encryptedCache:{mode:"create",password:"synthetic-long-passphrase"}}),/Explicit encrypted Lab/);
+ await assert.rejects(x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock")}),/missing/);
+ const a=await x.open({indexedDB:idb,encryptedCache:encryptedOptions("create")});await seed(a);
+ x.actor("glory");await assert.rejects(a.view(asOf),/authorization/);await assert.rejects(a.synchronize(),/authorization/);
+ x.actor(null);await assert.rejects(x.open({indexedDB:idb,encryptedCache:encryptedOptions("unlock")}),/authorization/);
+ x.actor("daniel");assert.equal((await a.view(asOf)).financial.operatingBalance.evidenceCRC,100000);
+});
