@@ -48,11 +48,11 @@ function dashboardReadModel(ledger,engine,audit,asOf){
  const month=asOf.slice(0,7),ps=ledger.periods.filter(p=>p.budgetMonth===month),keys=new Set(ps.map(p=>p.key||p.quarter+"-"+p.n));
  const categories=ledger.categories.filter(c=>["Gasto","Pago deuda"].includes(c.type));
  const actual=audit.budget.actualCRC;
- const rows=categories.map(c=>({name:c.name,plan:ps.reduce((sum,p)=>sum+engine.toCRC(p.categoryBudgets?.[c.id]||0,p.categoryBudgetCurrencies?.[c.id]||"CRC",engine.currentRates(),"pay"),0),actual:actual===null?null:actual.filter(x=>keys.has(x.period)&&x.categoryId===c.id).reduce((n,x)=>n+x.amountCRC,0)}));
+ const rows=categories.map(c=>({name:c.name,plan:ps.reduce((sum,p)=>sum+engine.toCRC(p.categoryBudgets?.[c.id]||0,p.categoryBudgetCurrencies?.[c.id]||"CRC","pay",engine.currentRates()),0),actual:actual===null?null:actual.filter(x=>keys.has(x.period)&&x.categoryId===c.id).reduce((n,x)=>n+x.amountCRC,0)}));
  // Planned amounts are valued at current rates, never substituted for historical actuals.
  const monthly=ledger.movements.filter(m=>m.date?.startsWith(month)&&m.date<=asOf);
  const ordinary=monthly.filter(m=>["Ingreso","Gasto","Pago deuda"].includes(m.type));
- let income=0,outflow=0,valid=true;
+ let income=0,outflow=0,valid=audit.operatingBalance.status!=="review_required";
  for(const m of ordinary){const refund=m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso",receive=m.type==="Ingreso"||refund;if(m.financedDebtId&&m.type==="Gasto")continue;const r=recordedCRC(m,receive?"receive":"pay");if(r.value===null){valid=false;continue}if(receive)income+=r.value;else outflow+=r.value}
  return {month,budget:rows,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",flowNote:"Movimientos del mes; excluye transferencias de reservas y compras financiadas."};
 }
