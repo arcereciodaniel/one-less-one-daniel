@@ -1,0 +1,82 @@
+"use strict";
+const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),{createHash}=require("node:crypto"),{chromium}=require("playwright");
+const {buildCandidate}=require("../foundation/app/scripts/build-app.cjs");
+const root=path.resolve(__dirname,".."),reference=path.join(root,"foundation/reference/v12.1.3"),candidate=path.join(root,"foundation/app");
+const date="2026-12-03",origin="https://olo-browser-test.invalid";
+const fixture=()=>({version:6.2,categorySchemaVersion:1,incomeSchemaVersion:1,settings:{fx:500,fxBuy:490,fxSell:510,fxDate:"2026-12-01",fxCheckedOn:date,displayCurrency:"CRC"},periods:[{key:"p",date:"2026-11-28",budgetMonth:"2026-12",fortnight:1,quarter:"2026-T4",n:1,opening:100000,categoryBudgets:{food:20000,salary:300000},categoryBudgetCurrencies:{food:"CRC",salary:"CRC"}}],categories:[{id:"food",name:"Comida",type:"Gasto",active:true},{id:"salary",name:"Salario",type:"Ingreso",active:true}],movements:[{id:"income",date:"2026-11-28",period:"p",type:"Ingreso",amount:300000,currency:"CRC",categoryId:"salary",seq:1},{id:"usd",date:"2026-12-01",period:"p",type:"Gasto",amount:10,currency:"USD",fxBuy:480,fxSell:500,fxDate:"2026-12-01",categoryId:"food",seq:2}],movementSeq:2,debts:[],reserves:[],reserveMovements:[],reconciliations:[],sharedCharges:[],sharedChargeGroups:[],receivableRecurring:[],projects:[],projectLinks:[],projectPlans:[]});
+let browser;
+before(async()=>{browser=await chromium.launch({headless:true})});
+after(async()=>{await browser?.close()});
+const sha=b=>createHash("sha256").update(b).digest("hex");
+const assets={"mobile-pilot/desktop.css":"text/css","mobile-pilot/desktop.js":"application/javascript","mobile-pilot/public/split-fare.js":"application/javascript","site.webmanifest":"application/manifest+json"};
+async function render(t,base,html,viewport){
+ const context=await browser.newContext({viewport,deviceScaleFactor:1,locale:"es-CR",timezoneId:"America/Costa_Rica",colorScheme:"light",reducedMotion:"reduce",serviceWorkers:"block"});
+ t.after(()=>context.close());
+ await context.route("**/*",async route=>{
+  const url=new URL(route.request().url()),name=url.pathname.slice(1);
+  if(url.origin!==origin)return route.abort();
+  if(name==="")return route.fulfill({contentType:"text/html",body:html});
+  if(Object.hasOwn(assets,name))return route.fulfill({contentType:assets[name],body:fs.readFileSync(path.join(base,name))});
+  return route.abort();
+ });
+ await context.addInitScript(({ledger})=>{
+  localStorage.setItem("daniel_finanzas_local_v1",JSON.stringify(ledger));
+  let n=0;Math.random=()=>0.123456789;
+  Object.defineProperty(crypto,"randomUUID",{value:()=> "00000000-0000-4000-8000-"+String(++n).padStart(12,"0")});
+ },{ledger:fixture()});
+ const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.dismiss());
+ await page.clock.setFixedTime(new Date("2026-12-03T18:00:00Z"));
+ await page.goto(origin+"/",{waitUntil:"load"});
+ await page.locator("#view-dashboard.active").waitFor({state:"visible"});
+ await page.evaluate(()=>document.fonts.ready);
+ const screenshots=[];
+ for(const theme of ["light","dark"]){
+  await page.locator('[data-theme-choice="'+theme+'"]').click();
+  for(const view of ["dashboard","plan","movements"]){
+   await page.locator('#nav [data-view="'+view+'"]').click();
+   await page.locator("#view-"+view+".active").waitFor({state:"visible"});
+   await page.mouse.move(0,0);
+   const meta=await page.evaluate(()=>({nav:[...document.querySelectorAll("#nav button[data-view]")].map(b=>[b.dataset.view,b.hidden]),last:document.querySelector("#nav").lastElementChild.id,active:document.querySelector(".view.active")?.id,header:document.querySelector("header").getBoundingClientRect().height}));
+   assert.equal(meta.last,"manageModulesBtn");
+   assert.equal(meta.active,"view-"+view);
+   const png=await page.screenshot({animations:"disabled",caret:"hide",timeout:10000});
+   screenshots.push({theme,view,meta,hash:sha(png)});
+  }
+ }
+ assert.deepEqual(errors,[]);
+ await context.close();return screenshots;
+}
+for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{width:390,height:844}]]){
+ test("F3.7 Chromium "+name+": six screenshot comparisons across original and reconstructed UI",async t=>{
+  const a=await render(t,reference,fs.readFileSync(path.join(reference,"index.html"),"utf8"),viewport);
+  const b=await render(t,candidate,buildCandidate(),viewport);
+  assert.deepEqual(b,a);
+  console.log(name+": 6/6 identical screenshot hashes (Inicio, Presupuesto, Movimientos; light/dark)");
+ });
+}
+test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
+ const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
+ const allowed=new Set(["/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ await context.route("**/*",async route=>{
+  const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
+  if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Isolated financial rehearsal</title>"});
+  if(allowed.has(u.pathname))return route.fulfill({contentType:"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
+  return route.abort();
+ });
+ const page=await context.newPage();await page.goto(origin+"/");
+ for(const file of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+file});
+ const result=await page.evaluate(async({ledger,origin,date})=>{
+  const {createLabApplication}=await import("/foundation/app/src/service/lab-application.mjs");
+  const opts={origin,productionOrigin:"https://prod.invalid",scope:"lab",profile:"daniel",authorize:async()=>({profile:"daniel",scopes:["lab"]}),backup:globalThis.OLOBackupStore,clock:()=>date+"T18:00:00.000Z"};
+  let a=await createLabApplication(opts);
+  await a.seed({raw:JSON.stringify(ledger),expectedGeneration:0,confirmation:"synthetic-lab-only"});
+  const before=await a.view(date);
+  await a.addCashMovement({movement:{id:"synthetic-browser-move-01",date,type:"Gasto",amount:2000,currency:"CRC",categoryId:"food",period:"p"},expectedGeneration:before.generation,asOf:date});
+  a.lock();a=await createLabApplication(opts);const v=await a.view(date);
+  const password="synthetic browser backup phrase",p=await a.prepareBackup({password,expectedGeneration:v.generation});
+  const receipt=await a.verifyBackup({file:new File([p.text],p.id),password,expectedId:p.id,expectedGeneration:v.generation});
+  a.lock();
+  return {before:before.financial.operatingBalance.evidenceCRC,after:v.financial.operatingBalance.evidenceCRC,pending:v.pending,verified:receipt.verified,independent:receipt.independent,restoreAllowed:receipt.restoreAllowed};
+ },{ledger:fixture(),origin,date});
+ assert.deepEqual(result,{before:395000,after:393000,pending:true,verified:true,independent:false,restoreAllowed:false});
+});
