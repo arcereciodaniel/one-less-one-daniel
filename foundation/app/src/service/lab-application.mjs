@@ -204,27 +204,40 @@ function appendReconciliation(base,local,remote,asOf){
  }catch{return deny("financial_validation")}
 }
 
-export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,encryptedCache,clock=()=>new Date().toISOString()}={}){
+export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,encryptedCache,sessionPolicy,sessionClock=()=>Math.floor(Date.now()/1000),clock=()=>new Date().toISOString()}={}){
  const u=new URL(origin),p=new URL(productionOrigin);
  check(scope==="lab"&&["daniel","glory"].includes(profile)&&u.origin===origin&&p.origin===productionOrigin&&u.protocol==="https:"&&p.protocol==="https:"&&u.hostname!==p.hostname,"Lab identity required");
  check(typeof authorize==="function"&&typeof backup?.prepare==="function"&&typeof backup?.verifyFile==="function","Explicit authorization and backup dependencies required");
- let closed=false;
+ check(sessionPolicy===undefined||sessionPolicy==="strict-encrypted-lab"&&encryptedCache&&typeof sessionClock==="function","Strict encrypted Lab session required");
+ const strict=sessionPolicy==="strict-encrypted-lab";
+ let closed=false,cache,binding,expires,lastTime;
+ function lock(){closed=true;binding=undefined;cache?.close()}
  async function authorized(){
   check(!closed,"Application locked");
-  const actor=await authorize();
-  check(!closed&&actor?.profile===profile&&actor.scopes?.includes("lab"),"Lab authorization required");
+  try{
+   const actor=await authorize();
+   check(!closed&&actor?.profile===profile&&Array.isArray(actor.scopes)&&actor.scopes.includes("lab"),"Lab authorization required");
+   if(strict){
+    const now=sessionClock();
+    check(Number.isSafeInteger(now)&&now>=0&&(lastTime===undefined||now>=lastTime)&&typeof actor.sessionBinding==="string"&&/^[a-f0-9]{64}$/.test(actor.sessionBinding)&&Number.isSafeInteger(actor.expiresAt)&&actor.expiresAt>now&&actor.expiresAt-now<=28800,"Strict session authorization required");
+    if(binding===undefined){binding=actor.sessionBinding;expires=actor.expiresAt}
+    check(binding===actor.sessionBinding&&expires===actor.expiresAt,"Session changed; authorization required");
+    lastTime=now;
+   }
+   return actor;
+  }catch(e){if(strict)lock();throw e}
  }
  await authorized();
- const transport=createTransport({origin,profile,scope,fetcher});
+ const network=fetcher??globalThis.fetch;
+ const transport=createTransport({origin,profile,scope,fetcher:strict?async(url,init)=>{await authorized();const response=await network(url,init);await authorized();return response}:fetcher});
  // Explicit synthetic opt-in only. No automatic migration or plaintext fallback.
- const cache=await openLocalLedger({profile,scope,indexedDB,encrypted:encryptedCache});
+ cache=await openLocalLedger({profile,scope,indexedDB,encrypted:encryptedCache});
  try{await authorized()}catch(e){cache.close();throw e}
- function lock(){closed=true;cache.close()}
  async function state(){await authorized();const s=await cache.load();await authorized();return s}
  function summary(s){return {profile,scope,generation:s.generation,revision:s.revision,pending:!!s.pending,queued:!!s.queued,empty:working(s)===null}}
  async function view(asOf,preferences={},requestedModule="dashboard",movementQuery={}){
   const s=await state(),raw=working(s);
-  const actor=await authorize();await authorized();
+  const actor=await authorized();
   const context=createProfileContext({actor,scope});check(context.profile===profile,"Lab authorization required");
   if(raw===null)return {...summary(s),financial:null,configuration:resolveProfilePreferences({context,ledger:{settings:{}},preferences}),displayRate:null};
   const ledger=parse(raw),audit=auditFinancialLedger({ledger,asOf}),engine=createFinancialEngine({ledger,asOf});
