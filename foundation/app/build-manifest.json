@@ -1,0 +1,103 @@
+{
+  "format": 1,
+  "baseline": "e82b7924e9d3acc5288048adff6604b2242185c3",
+  "scriptOrder": [
+    {
+      "path": "model/00-legacy-model.js",
+      "area": "model",
+      "source": "src/modules/00-model-and-setup.js"
+    },
+    {
+      "path": "data/10-local-persistence.js",
+      "area": "data",
+      "source": "src/modules/10-persistence-and-currency.js"
+    },
+    {
+      "path": "currency/11-currency-and-presentation.js",
+      "area": "currency",
+      "source": "src/modules/10-persistence-and-currency.js"
+    },
+    {
+      "path": "finance/12-periods-and-categories.js",
+      "area": "finance",
+      "source": "src/modules/10-persistence-and-currency.js"
+    },
+    {
+      "path": "finance/13-ledger-and-projections.js",
+      "area": "finance",
+      "source": "src/modules/10-persistence-and-currency.js"
+    },
+    {
+      "path": "finance/14-debt-calculations.js",
+      "area": "finance",
+      "source": "src/modules/10-persistence-and-currency.js"
+    },
+    {
+      "path": "ui/15-selectors-and-navigation.js",
+      "area": "ui",
+      "source": "src/modules/10-persistence-and-currency.js"
+    },
+    {
+      "path": "ui/20-dashboard-budget.js",
+      "area": "ui",
+      "source": "src/modules/20-dashboard-budget.js"
+    },
+    {
+      "path": "ui/30-debts-and-collections.js",
+      "area": "ui",
+      "source": "src/modules/30-debts-and-collections.js"
+    },
+    {
+      "path": "features/35-future.js",
+      "area": "features",
+      "source": "src/modules/35-future.js"
+    },
+    {
+      "path": "features/36-scenarios.js",
+      "area": "features",
+      "source": "src/modules/36-scenarios.js"
+    },
+    {
+      "path": "features/37-debt-simulator.js",
+      "area": "features",
+      "source": "src/modules/37-debt-simulator.js"
+    },
+    {
+      "path": "features/40-goals.js",
+      "area": "features",
+      "source": "src/modules/40-goals.js"
+    },
+    {
+      "path": "features/45-projects.js",
+      "area": "features",
+      "source": "src/modules/45-projects.js"
+    },
+    {
+      "path": "ui/50-reports-and-movements.js",
+      "area": "ui",
+      "source": "src/modules/50-reports-and-movements.js"
+    },
+    {
+      "path": "ui/60-forms-and-events.js",
+      "area": "ui",
+      "source": "src/modules/60-forms-and-events.js"
+    },
+    {
+      "path": "ui/70-views-and-filters.js",
+      "area": "ui",
+      "source": "src/modules/70-views-and-filters.js"
+    },
+    {
+      "path": "finance/80-debt-schedule.js",
+      "area": "finance",
+      "source": "src/modules/80-debt-schedule.js"
+    },
+    {
+      "path": "runtime/90-quick-actions-startup.js",
+      "area": "runtime",
+      "source": "src/modules/90-quick-actions-startup.js"
+    }
+  ],
+  "template": "app-shell.html",
+  "styles": "styles/app.css"
+}
