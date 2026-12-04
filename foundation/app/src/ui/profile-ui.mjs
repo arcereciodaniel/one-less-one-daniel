@@ -9,10 +9,10 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  const get=s=>root.querySelector(s),all=s=>[...root.querySelectorAll(s)];
  const prefs=await openProfilePreferences({profile,authorize,indexedDB});
  const status=get("#profileStatus"),body=get("#profileContent"),settings=get("#oneSettingsDialog"),modules=get("#modulesDialog");
- let closed=false,busy=false,active="dashboard",snapshot=null,current=null,movementQuery={};
+ let closed=false,busy=false,active="dashboard",snapshot=null,current=null,movementQuery={},dashboardQuery={};
  const controller=new AbortController(),signal=controller.signal;
  const text=(id,value)=>{get("#"+id).textContent=value};
- function clear(){snapshot=null;current=null;movementQuery={};body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
+ function clear(){snapshot=null;current=null;movementQuery={};dashboardQuery={};body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
  let recoveryFileId=null,recoveryGeneration=null,recoveryUrl=null;
  const revokeRecoveryUrl=()=>{if(recoveryUrl){document.defaultView.URL.revokeObjectURL(recoveryUrl);recoveryUrl=null}};
  let unsubscribe=()=>{};
@@ -64,6 +64,30 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   for(const p of points)details.append(el("p",p.date+" · "+amount(p.balanceCRC),"muted"));
   section.append(details);return section;
  }
+ function renderDashboardFilter(d){
+  const row=el("div",undefined,"form-grid"),level=el("select"),value=el("select"),a=el("label","Intervalo"),b=el("label","Período consultado");
+  level.id="dashboard-level";value.id="dashboard-period";a.htmlFor=level.id;b.htmlFor=value.id;
+  const opt=(target,v,label)=>{const o=el("option",label);o.value=v;target.append(o)};
+  for(const [v,label] of [["month","Mes"],["period","Quincena"],["quarter","Trimestre"]])if(d.selection.options[v].length)opt(level,v,label);
+  level.value=d.selection.level;
+  const formatMonth=m=>new Intl.DateTimeFormat("es-CR",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(m+"-01T00:00:00Z"));
+  for(const o of d.selection.options[level.value])opt(value,o.value,level.value==="month"?formatMonth(o.label):o.label);
+  value.value=d.selection.value;
+  const wrap=(label,control)=>{const field=el("div",undefined,"field");field.append(label,control);row.append(field)};wrap(a,level);wrap(b,value);
+  const change=(nextLevel,nextValue)=>action(async()=>{dashboardQuery={level:nextLevel,value:nextValue}});
+  level.onchange=()=>{const next=level.value,opts=d.selection.options[next],today=asOf.slice(0,7),defaultValue=next==="month"?today:next==="quarter"?today.slice(0,4)+"-T"+Math.ceil(Number(today.slice(5))/3):opts.filter(o=>o.label.endsWith(")")&&o.label.slice(-11,-1)<=asOf).at(-1)?.value;
+   change(next,opts.find(o=>o.value===defaultValue)?.value??opts.at(-1).value)};
+  value.onchange=()=>change(level.value,value.value);
+  body.append(row);
+ }
+ function renderCategoryStatus(d){
+  const section=el("section",undefined,"v7-card"),wrap=el("div",undefined,"table-wrap"),table=el("table"),head=el("thead"),tr=el("tr");
+  section.append(el("h2","Estado por categoría"));
+  for(const label of ["Categoría","Plan","Real","Restante"]){const th=el("th",label);th.scope="col";tr.append(th)}
+  head.append(tr);table.append(head);const tbody=el("tbody");
+  for(const r of d.categoryStatus){const row=el("tr");row.append(el("td",r.name));for(const v of [r.plan,r.actual,r.remaining]){const td=el("td",amount(v),"num");row.append(td)}if(r.status==="exceeded"){row.lastElementChild.style.fontWeight="700";row.lastElementChild.setAttribute("aria-label","Excedido: "+amount(r.remaining))}tbody.append(row)}
+  table.append(tbody);wrap.append(table);section.append(wrap);if(!d.categoryStatus.length)section.append(el("p","Sin categorías para consultar.","muted"));body.append(section);
+ }
  function drawAvailable(info){
   const section=el("section",undefined,"card one-available-note");
   section.append(el("div","Disponible estimado","label"),el("strong",amount(info.availableCRC),"one-available-value"));
@@ -72,7 +96,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   const detail=el("details");detail.append(el("summary","Ver cálculo"),el("p","Saldo operativo: "+amount(info.balanceCRC)),el("p","Compromisos pendientes: "+amount(info.pendingCRC)),el("p","No incluye ingresos futuros ni gastos sin presupuestar. No equivale al saldo bancario.","muted"));section.append(detail);return section;
  }
  function drawPace(p){
-  const section=el("section",undefined,"v7-card");section.append(el("h2","Ritmo de gasto"));
+  const section=el("section",undefined,"v7-card");section.append(el("h2","Ritmo de gasto"),el("p","Mes actual","muted"));
   const row=(label,ratio)=>{const line=el("div",undefined,"muted");line.textContent=label+" · "+(Number.isFinite(ratio)?new Intl.NumberFormat("es-CR",{style:"percent",maximumFractionDigits:1}).format(ratio):"Por revisar");section.append(line);if(Number.isFinite(ratio)){const track=el("div");track.style.cssText="height:6px;background:var(--border);border-radius:4px;margin:6px 0 12px";const bar=el("div");bar.style.cssText="height:100%;border-radius:4px;background:currentColor;width:"+Math.min(100,Math.max(0,ratio*100))+"%";track.append(bar);section.append(track)}};
   row("Tiempo transcurrido",p.elapsedDays/p.daysInMonth);row("Presupuesto consumido",p.consumedRatio);
   section.append(el("p","Consumo de asignaciones registradas, no una estimación de dinero disponible.","muted"));return section;
@@ -335,9 +359,9 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    body.append(card("Saldo operativo hoy",snapshot.financial?amount(snapshot.financial.operatingBalance.status==="review_required"?null:snapshot.financial.operatingBalance.evidenceCRC):"—"));
    if(snapshot.dashboard){
     const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
-    if(d.available)body.append(drawAvailable(d.available));
-    charts.append(drawChart("Presupuesto vs. real · "+d.month,d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
-    charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);if(d.liquidity)body.append(drawLiquidity(d.liquidity));if(d.pace)body.append(drawPace(d.pace));body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(card("Presupuesto restante del mes",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
+    if(d.available)body.append(drawAvailable(d.available));if(d.selection)renderDashboardFilter(d);
+    charts.append(drawChart("Presupuesto vs. real · "+(d.selection?.label??d.month),d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
+    charts.append(drawChart("Flujo de movimientos · "+(d.selection?.label??d.month),[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);if(d.categoryStatus)renderCategoryStatus(d);if(d.liquidity)body.append(drawLiquidity(d.liquidity));if(d.pace)body.append(drawPace(d.pace));body.append(card("Reembolsos del intervalo",amount(d.reimbursements)));body.append(card("Presupuesto restante del intervalo",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
    }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
@@ -364,7 +388,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  }
  async function refresh(){
   if(closed)return;
-  const p=await prefs.load(),v=await app.view(asOf,p,active,movementQuery);
+  const p=await prefs.load(),v=await app.view(asOf,p,active,movementQuery,dashboardQuery);
   if(closed)return;
   if(v.profile!==profile||v.scope!=="lab")throw Error("Profile mismatch");
   current=p;snapshot=v;render();
@@ -380,7 +404,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  try{await refresh()}catch(e){lock();throw e}
  for(const b of all("[data-theme-choice]"))listen(b,"click",()=>update({theme:b.dataset.themeChoice}));
  for(const b of all("[data-display-currency]"))listen(b,"click",()=>update({displayCurrency:b.dataset.displayCurrency}));
- for(const b of all("#nav [data-view]"))listen(b,"click",()=>action(async()=>{if(active!==b.dataset.view)movementQuery={};active=b.dataset.view}));
+ for(const b of all("#nav [data-view]"))listen(b,"click",()=>action(async()=>{if(active!==b.dataset.view){movementQuery={};dashboardQuery={}}active=b.dataset.view}));
  for(const input of all("[data-profile-module]"))listen(input,"change",()=>update({modules:{[input.dataset.profileModule]:input.checked}}));
  listen(get("#manageModulesBtn"),"click",()=>action(async()=>{await app.view(asOf,current);modules.showModal()}));
  listen(get("#oneSettingsBtn"),"click",()=>action(async()=>{await app.view(asOf,current);securityPanel();settings.showModal()}));
