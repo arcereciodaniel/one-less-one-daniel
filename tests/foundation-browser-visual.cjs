@@ -203,6 +203,15 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.getByText("Períodos e ingresos programados",{exact:true}).click();
  const next=await page.evaluate(async()=> (await window.app.view("2026-12-03",{},"plan")).budgetForm.calendar.next);
  if(next){await page.getByRole("button",{name:"Crear siguiente período"}).click();await page.waitForFunction(async key=> (await window.app.view("2026-12-03",{},"plan")).budgetForm.periods.some(p=>p.key===key),next.key)}
+ await page.locator("#manageModulesBtn").click();await page.locator("#modulesDialog").waitFor({state:"visible"});await page.locator('[data-profile-module="debts"]').check();await page.waitForFunction(()=>!document.querySelector('#nav [data-view="debts"]').hidden);await page.locator("#modulesDialog [data-close]").click();
+ await page.locator('#nav [data-view="debts"]').click();await page.locator("#special-name").fill("Tarjeta de ensayo");
+ await page.locator("#special-amount").fill("50000");await page.locator("#special-minimum").fill("5000");await page.locator("#special-limit").fill("100000");await page.locator("#special-dueDay").fill("15");
+ assert.equal(await page.locator("#special-installment").isVisible(),false);
+ await page.getByRole("button",{name:"Guardar operación"}).click();
+ await page.getByText("Tarjeta de ensayo · Saldo calculado:",{exact:false}).waitFor();
+ await page.locator("#special-kind").selectOption("updateDebtTerms");await page.locator("#special-minimum").fill("4500");await page.getByRole("button",{name:"Guardar operación"}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"debts")).specializedForm?.debts[0]?.terms.minimum===4500);
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),394000);
  await page.evaluate(()=>{window.actor="glory"});await page.evaluate(()=>window.ui.refresh());
  assert.match(await page.locator("#profileStatus").innerText(),/bloqueada/);assert.equal(await page.locator("#profileContent").innerText(),"");
  // Fresh shell for the other authenticated profile, same browser storage.
