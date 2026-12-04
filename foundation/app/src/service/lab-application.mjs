@@ -158,7 +158,7 @@ function budgetReadModel(ledger,audit,asOf){
  return {periods,categories:categories.map(c=>({id:c.id,name:c.name,type:c.type,active:c.active!==false,manageable:c.foundationCategory===true&&categoryUnused(ledger,c)})),rows,review:audit.budget.status==="review_required",note:"Disponible de la asignación, no saldo de efectivo. Plan USD a tasa actual explícita; gasto a tasa histórica. Ingresos aún sin ejecución auditada."};
 }
 
-export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,clock=()=>new Date().toISOString()}={}){
+export async function createLabApplication({origin,productionOrigin,profile,scope,authorize,indexedDB,fetcher,backup,encryptedCache,clock=()=>new Date().toISOString()}={}){
  const u=new URL(origin),p=new URL(productionOrigin);
  check(scope==="lab"&&["daniel","glory"].includes(profile)&&u.origin===origin&&p.origin===productionOrigin&&u.protocol==="https:"&&p.protocol==="https:"&&u.hostname!==p.hostname,"Lab identity required");
  check(typeof authorize==="function"&&typeof backup?.prepare==="function"&&typeof backup?.verifyFile==="function","Explicit authorization and backup dependencies required");
@@ -169,8 +169,10 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&actor?.profile===profile&&actor.scopes?.includes("lab"),"Lab authorization required");
  }
  await authorized();
- const cache=await openLocalLedger({profile,scope,indexedDB});
  const transport=createTransport({origin,profile,scope,fetcher});
+ // Explicit synthetic opt-in only. No automatic migration or plaintext fallback.
+ const cache=await openLocalLedger({profile,scope,indexedDB,encrypted:encryptedCache});
+ try{await authorized()}catch(e){cache.close();throw e}
  function lock(){closed=true;cache.close()}
  async function state(){await authorized();const s=await cache.load();await authorized();return s}
  function summary(s){return {profile,scope,generation:s.generation,revision:s.revision,pending:!!s.pending,queued:!!s.queued,empty:working(s)===null}}
