@@ -810,3 +810,21 @@ test("Foundation Lab: fixed monthly simulation calculates rounded interest and f
  assert.deepEqual(r.rows,[{month:1,payment:510,interest:10,principal:500,remaining:500},{month:2,payment:505,interest:5,principal:500,remaining:0}]);
  assert.equal((await x.a.view(asOf)).generation,2);assert.equal(count(x.d),0);
 });
+
+test("Foundation Lab: collection due dates and safe metadata edits preserve original cash and payment links",async t=>{
+ const x=await setup(t);await seed(x.a);
+ const cmd=async command=>x.a.specializedCommand({command,asOf,expectedGeneration:(await x.a.view(asOf)).generation});
+ const id="synthetic-charge-due-01";
+ await cmd({kind:"createCharge",id,person:"Synthetic person",description:"Travel",amount:10000,currency:"CRC",dueDate:"2026-12-05"});
+ let v=await x.a.view(asOf,{},"shared");assert.equal(v.specializedForm.charges[0].remaining,10000);assert.equal(v.specializedForm.charges[0].dueDate,"2026-12-05");
+ await cmd({kind:"updateCharge",id:"synthetic-charge-edit-01",chargeId:id,description:"Hotel",dueDate:"2026-12-06"});
+ v=await x.a.view(asOf,{},"shared");assert.equal(v.specializedForm.charges[0].description,"Hotel");assert.equal(v.financial.operatingBalance.evidenceCRC,100000);
+ await cmd({kind:"collect",id:"synthetic-charge-payment",chargeId:id,amount:3000,period:"p",kindOfCash:"reimbursement"});
+ await assert.rejects(cmd({kind:"updateCharge",id:"synthetic-charge-invalid",chargeId:id,person:"Other person"}),/unpaid individual/);
+ await cmd({kind:"updateCharge",id:"synthetic-charge-edit-02",chargeId:id,dueDate:"2026-12-07"});
+ v=await x.a.view(asOf,{},"shared");assert.equal(v.specializedForm.charges[0].remaining,7000);assert.equal(v.specializedForm.charges[0].payments[0].amount,3000);assert.equal(v.financial.operatingBalance.evidenceCRC,103000);
+ const dash=await x.a.view(asOf,{modules:{shared:true}});assert(dash.dashboard.collectionReminders.some(c=>c.id===id&&c.remaining===7000));
+ await cmd({kind:"collect",id:"synthetic-charge-final",chargeId:id,amount:7000,period:"p",kindOfCash:"reimbursement"});
+ assert.equal((await x.a.view(asOf,{modules:{shared:true}})).dashboard.collectionReminders.length,0);
+ assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,110000);assert.equal(count(x.d),0);
+});
