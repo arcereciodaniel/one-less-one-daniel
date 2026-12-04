@@ -62,9 +62,11 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const next=ledger.periods.map(p=>p.date).filter(d=>dateOK(d)&&d>period.date).sort()[0];
   check(!next||movement.date<next,"Movement outside assigned period; review manually");
   check(recordedCRC(movement,movement.type==="Ingreso"?"receive":"pay").value!==null,"Historical conversion requires review");
-  const sequences=[ledger.movementSeq??0,...ledger.movements.map(m=>m.seq??0)];
-  check(sequences.every(n=>Number.isSafeInteger(n)&&n>=0)&&Math.max(...sequences)<Number.MAX_SAFE_INTEGER,"Invalid movement sequence");
-  const seq=sequences.reduce((n,v)=>Math.max(n,v),0)+1,createdAt=clock();
+  let maxSeq=ledger.movementSeq??0;
+  check(Number.isSafeInteger(maxSeq)&&maxSeq>=0,"Invalid movement sequence");
+  for(const m of ledger.movements){const n=m.seq??0;check(Number.isSafeInteger(n)&&n>=0,"Invalid movement sequence");maxSeq=Math.max(maxSeq,n)}
+  check(maxSeq<Number.MAX_SAFE_INTEGER,"Invalid movement sequence");
+  const seq=maxSeq+1,createdAt=clock();
   check(typeof createdAt==="string"&&Number.isFinite(Date.parse(createdAt))&&new Date(createdAt).toISOString()===createdAt,"Invalid creation timestamp");
   const before=auditFinancialLedger({ledger,asOf});
   check(before.operatingBalance.status!=="review_required"&&before.budget.status!=="review_required","Existing ledger requires review");

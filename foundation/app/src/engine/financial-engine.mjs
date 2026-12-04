@@ -4,6 +4,21 @@ export function createFinancialEngine({ledger,asOf}={}){
  if(!ledger||typeof ledger!=="object"||!["periods","movements","debts","reserves"].every(k=>Array.isArray(ledger[k]))||!ledger.settings||typeof asOf!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(asOf))throw Error("Explicit normalized ledger and date required");
  const date=new Date(asOf+"T00:00:00Z");if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==asOf)throw Error("Invalid calculation date");
  const data=structuredClone(ledger);
+ // All indices belong to this immutable calculation snapshot, never a global cache.
+ const paymentById=new Map(),paymentByName=new Map(),financedById=new Map(),reserveById=new Map();
+ const append=(map,k,v)=>{let group=map.get(k);if(!group)map.set(k,group=[]);group.push(v)};
+ for(const [index,m] of data.movements.entries()){
+  if(m.type==="Pago deuda")append(m.debtId?paymentById:paymentByName,m.debtId||m.debt,{index,m});
+  if(oneIsFinancedCardExpense(m))append(financedById,m.financedDebtId,m);
+ }
+ for(const t of data.reserveMovements||[])append(reserveById,t.reserveId,t);
+ // Stable merge preserves the original floating-point summation order.
+ function linkedPayments(d){
+  const a=paymentById.get(d.id)||[],b=paymentByName.get(d.name)||[],result=[];
+  let i=0,j=0;while(i<a.length||j<b.length){if(j===b.length||i<a.length&&a[i].index<b[j].index)result.push(a[i++].m);else result.push(b[j++].m)}
+  return result;
+ }
+ let projectedRows=null,rateSnapshot=null;
  function todayIso(){return asOf}
 function deriveBudgetMeta(p){
   if(p.budgetMonth&&p.fortnight)return {budgetMonth:p.budgetMonth,fortnight:Number(p.fortnight)};
@@ -25,8 +40,9 @@ function budgetQuarterFromMonth(month){
 function num(v){return Number(v)||0}
 function normalizeCurrency(v){return String(v||"").toUpperCase()==="USD"?"USD":"CRC"}
 function currentRates(){
+  if(rateSnapshot)return rateSnapshot;
   const fallback=num(data?.settings?.fx)||460,buy=num(data?.settings?.fxBuy)||fallback,sell=num(data?.settings?.fxSell)||buy;
-  return {buy,sell,ref:(buy+sell)/2,date:data?.settings?.fxDate||""};
+  return rateSnapshot=Object.freeze({buy,sell,ref:(buy+sell)/2,date:data?.settings?.fxDate||""});
 }
 function ratesFromRecord(rec){
   const current=currentRates(),buy=num(rec?.fxBuy)||current.buy,sell=num(rec?.fxSell)||current.sell,ref=num(rec?.fxRef)||((buy+sell)/2);
@@ -80,9 +96,10 @@ function periodExpenseTotalCRC(p){return budgetCategories(["Gasto","Pago deuda"]
 function oneIsLinkedCobroMovement(m){return !!(m?.receivableChargeId&&m?.receivablePaymentId)}
 function oneIsCobroReimbursement(m){return oneIsLinkedCobroMovement(m)&&m.cashFlowKind==="cobro_reembolso"}
 function allProjectedRows(){
+  if(projectedRows!==null)return projectedRows;
   const periods=[...data.periods].sort((a,b)=>a.date.localeCompare(b.date)||Number(a.fortnight)-Number(b.fortnight));
   let prior=null;
-  return periods.map(p=>{
+  return projectedRows=periods.map(p=>{
     const explicitOpening=periodOpeningCRC(p),opening=explicitOpening!==null?explicitOpening:(prior??0);
     const incomeCRC=periodIncomeTotalCRC(p),otherIncomeCRC=0;
     const expenses=periodExpenseTotalCRC(p);
@@ -117,7 +134,7 @@ function reserveOperatingDelta(t){
 function reserveTargetCRC(r){return currentToCRC(r.target,r.targetCurrency||"CRC","pay")}
 function reserveBalanceAt(r,asOfDate=todayIso()){
   let balance=r.openingDate<=asOfDate?currentToCRC(r.openingAmount,r.openingCurrency||"CRC","receive"):0;
-  balance+=(data.reserveMovements||[]).filter(t=>t.reserveId===r.id&&t.date<=asOfDate).reduce((sum,t)=>sum+reserveTxnDelta(t),0);
+  balance+=(reserveById.get(r.id)||[]).filter(t=>t.date<=asOfDate).reduce((sum,t)=>sum+reserveTxnDelta(t),0);
   return Math.max(0,balance);
 }
 function reserveTotals(asOfDate=todayIso()){
@@ -166,7 +183,7 @@ function actualBalanceAt(asOfDate){
   return base+movementDelta+reserveDelta;
 }
 function debtLinkedPayments(d){
-  return data.movements.filter(m=>m.type==="Pago deuda"&&(m.debtId?m.debtId===d.id:m.debt===d.name));
+  return linkedPayments(d);
 }
 function debtPayments(d){
   return debtLinkedPayments(d).reduce((s,m)=>s+movementAmountCRC(m),0);
@@ -203,8 +220,7 @@ function debtPrincipalPaymentsSinceAdjustment(d,a){
  return Math.max(0,debtPrincipalPayments(d)-num(a.paidAtAdjustment));
 }
 function debtFinancedPurchases(d,a=null){
- return (data.movements||[]).filter(m=>oneIsFinancedCardExpense(m)&&m.financedDebtId===d.id&&
-   (!a||movementAfterReconciliation(m,a)))
+ return (financedById.get(d.id)||[]).filter(m=>!a||movementAfterReconciliation(m,a))
    .reduce((s,m)=>s+movementAmountCRC(m),0);
 }
 function debtPaymentsNeedReconciliation(d){
@@ -236,7 +252,7 @@ function debtNature(d){
   return "other";
 }
 function activeDebtBreakdown(){
-  return activeDebts().reduce((acc,d)=>{const k=debtNature(d);acc[k]+=debtOutstanding(d);acc.total+=debtOutstanding(d);return acc},{structured:0,revolving:0,other:0,total:0});
+  return activeDebts().reduce((acc,d)=>{const k=debtNature(d),outstanding=debtOutstanding(d);acc[k]+=outstanding;acc.total+=outstanding;return acc},{structured:0,revolving:0,other:0,total:0});
 }
  const methods={currentRates,ratesFromRecord,toCRC,fromCRC,recordToCRC,movementAmountCRC,signedMovement,movementCategoryAmountCRC,periodIncomeTotalCRC,periodExpenseTotalCRC,allProjectedRows,actualBalanceAt,latestReconciliation,reserveBalanceAt,reserveTotals,reserveOperatingDelta,reserveTargetCRC,debtPayments,debtPrincipalPayments,debtOutstanding,debtProgressPercent,debtUtil,debtPaymentsNeedReconciliation,activeDebtTotal,activeDebtMinimumTotal,activeDebtBreakdown};
  return Object.freeze(Object.fromEntries(Object.entries(methods).map(([name,fn])=>[name,(...args)=>structuredClone(fn(...args))])));

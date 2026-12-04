@@ -7,7 +7,6 @@ const currency=v=>v==="CRC"||v==="USD";
 const linkedRefund=m=>!!(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso");
 const movementIntent=m=>m.type==="Ingreso"||linkedRefund(m)?"receive":"pay";
 const stamp=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}T/.test(s)&&Number.isFinite(Date.parse(s));
-const asNumber=v=>Number(v);
 const close=(a,b)=>Math.abs(a-b)<0.005;
 const key=p=>p.key||p.quarter+"-"+p.n;
 // Strict conversion for recorded money. A historical quote is evidence, not a
@@ -42,11 +41,14 @@ export function auditFinancialLedger({ledger,asOf}={}){
    ids.add(id);
   });
  }
+ const index=(rows,field)=>{const result=new Map();for(const row of rows){const k=row?.[field];let group=result.get(k);if(!group)result.set(k,group=[]);group.push(row)}return result};
+ const debtById=index(data.debts,"id"),debtByName=index(data.debts,"name"),reserveById=index(data.reserves,"id");
+ const quoteByDate=index(Array.isArray(data.settings.fxHistory)?data.settings.fxHistory:[],"date");
  function converted(r,intent,domain,collection,id){
   const c=recordedCRC(r,intent);
   if(c.value===null){
    const quoteDate=validDate(r.fxDate)&&r.fxDate<=r.date?r.fxDate:r.date;
-   const candidates=(Array.isArray(data.settings.fxHistory)?data.settings.fxHistory:[]).filter(q=>q?.date===quoteDate&&positive(q.buy)&&positive(q.sell)&&Number(q.sell)>=Number(q.buy));
+   const candidates=(quoteByDate.get(quoteDate)||[]).filter(q=>q&&positive(q.buy)&&positive(q.sell)&&Number(q.sell)>=Number(q.buy));
    const candidate=candidates.length===1?{date:quoteDate,buy:Number(candidates[0].buy),sell:Number(candidates[0].sell)}:null;
    issue(domain,c.reason,collection,id,{historicalQuoteCandidate:candidate});
   }
@@ -111,7 +113,7 @@ export function auditFinancialLedger({ledger,asOf}={}){
    else if(v!==null&&periodIds.has(m.period))addActual(m.period,m.categoryId,v);
   }
   if(m.type==="Pago deuda"){
-   const matches=m.debtId?data.debts.filter(d=>d.id===m.debtId):data.debts.filter(d=>d.name===m.debt);
+   const matches=(m.debtId?debtById.get(m.debtId):debtByName.get(m.debt))||[];
    if(matches.length!==1)issue("debt","ambiguous_debt_link","movements",id);
    if(!money(m.principalAmount)||Number(m.principalAmount)<0||Number(m.principalAmount)>Number(m.amount))issue("debt","unverified_principal","movements",id);
    else converted({...m,amount:Number(m.principalAmount)},"pay","debt","movements",id);
@@ -129,7 +131,7 @@ export function auditFinancialLedger({ledger,asOf}={}){
    if(v!==null&&balance!==null)balance+=(r.type==="Aporte"?-1:1)*v;
   }
   if(r.type==="Aporte"){
-   const reserve=data.reserves.find(x=>x.id===r.reserveId),cid=Object.hasOwn(r,"budgetCategoryId")?r.budgetCategoryId:reserve?.budgetCategoryId;
+   const reserve=reserveById.get(r.reserveId)?.[0],cid=Object.hasOwn(r,"budgetCategoryId")?r.budgetCategoryId:reserve?.budgetCategoryId;
    const p=periods.filter(p=>p.date<=r.date).at(-1);
    if(!Object.hasOwn(r,"budgetCategoryId")&&!reserve?.budgetCategoryId)issue("budget","reserve_category_requires_review","reserveMovements",id);
    if(cid){const v=converted(r,"pay","budget","reserveMovements",id);if(!catIds.has(cid)||!p)issue("budget","unassigned_reserve_budget","reserveMovements",id);else if(v!==null)addActual(key(p),cid,v)}
