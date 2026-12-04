@@ -27,7 +27,9 @@ export async function createLabRuntime({origin,productionOrigin,env,clientId,cli
  await preflight();
  const auth=createGoogleAuth({origin,clientId,clientSecret,subjects,store:authStore(authDb),fetcher,...(clock?{clock}:{})});
  const api=createLedgerApi({origin,enableLabWrites:true,authenticate:async request=>{
-  const actor=await auth.authenticate(request);
+  const binding=request.headers.get("x-olo-session-binding");
+  const actor=await auth.authenticate(request,{strict:binding!==null});
+  if(binding!==null&&(!/^[a-f0-9]{64}$/.test(binding)||actor?.sessionBinding!==binding))return null;
   return actor?{profile:actor.profile,scopes:["lab"]}:null;
  }});
  return Object.freeze({async fetch(request){
