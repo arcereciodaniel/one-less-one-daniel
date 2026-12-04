@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "profiles": {
+    "daniel": {
+      "sourceRepo": "arcereciodaniel/one-less-one-daniel",
+      "sourceCommit": "e82b7924e9d3acc5288048adff6604b2242185c3",
+      "version": "12.1.3",
+      "payDays": {
+        "first": 14,
+        "second": 28
+      },
+      "showCollections": true,
+      "optionalModules": [
+        "debts",
+        "shared",
+        "capital",
+        "projects",
+        "future"
+      ],
+      "ledgerKey": "daniel_finanzas_local_v1",
+      "uiKey": "daniel_finanzas_ui_v1"
+    },
+    "glory": {
+      "sourceRepo": "arcereciodaniel/one-less-one-gloriana",
+      "sourceCommit": "6f48d290ddc4b9ab2018e30c1f4c6c3440c5362c",
+      "sourceBlob": "44a70c03b6f55989f8e72b4b918a86a2820802a2",
+      "version": "8.4.0",
+      "payDays": {
+        "first": 15,
+        "second": 30
+      },
+      "showCollections": false,
+      "optionalModules": [
+        "debts",
+        "shared",
+        "capital"
+      ],
+      "ledgerKey": "gloriana_one_less_one_data_v2",
+      "uiKey": "gloriana_one_less_one_ui_v2"
+    }
+  }
+}
