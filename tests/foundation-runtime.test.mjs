@@ -263,3 +263,30 @@ test("F5.4: same-profile migration evidence preserves every field, compares supp
  }
  assert.equal(count(x.d),0);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
 });
+
+test("Foundation integrated synthetic host: exact package, security headers, strict session and profile isolation",async t=>{
+ const x=await setup(t);
+ const {buildSyntheticLabAssets}=require("../foundation/app/scripts/build-synthetic-lab.cjs");
+ const {createSyntheticLabHost}=await import("../src/foundation/runtime/synthetic-lab-host.mjs");
+ const assets=buildSyntheticLabAssets({origin,productionOrigin}),options={...x.opts,assets,expectedDigest:assets.digest,confirmation:"compose-synthetic-lab-only"};
+ const host=await createSyntheticLabHost(options);
+ assert.equal(host.deployAllowed,false);assert.equal(host.digest,assets.digest);
+ const call=(route,method="GET",cookie="",extra={},body)=>host.fetch(new Request(origin+route,{method,headers:{origin,cookie,...extra},body}));
+ const page=await call("/");assert.equal(page.status,200);assert.equal(page.headers.get("X-OLO-Package-SHA256"),assets.digest);
+ assert.equal(await page.text(),assets.get(origin+"/").body);assert.match(page.headers.get("Content-Security-Policy"),/script-src 'self'/);assert.match(page.headers.get("Cache-Control"),/no-store/);
+ assert.equal(await (await call("/","HEAD")).text(),"");assert.equal((await call("/","POST")).status,405);
+ for(const route of ["/.git/config","/.env","/index.html","/?x=1","/api/v1/production/ledger"])assert.equal((await call(route)).status,404);
+ assert.equal((await host.fetch(new Request(productionOrigin+"/"))).status,404);
+ const {cookie}=await x.login("daniel");
+ const session=await call("/auth/session","GET",cookie,{"X-OLO-Session-Policy":"strict-encrypted-lab"}),actor=await session.json();
+ assert.equal(actor.profile,"daniel");assert.equal((await call("/api/v1/lab/ledger","GET",cookie,{"X-OLO-Expected-Profile":"daniel"})).status,403);
+ const headers={"X-OLO-Expected-Profile":"daniel","X-OLO-Session-Binding":actor.sessionBinding};
+ assert.equal((await call("/api/v1/lab/ledger","GET",cookie,{...headers,"X-OLO-Expected-Profile":"glory"})).status,403);
+ const c=await x.open();await stage(c,123,"synthetic-host-operation");
+ const tr=createTransport({origin,profile:"daniel",scope:"lab",fetcher:(url,init)=>{const h=new Headers(init.headers);h.set("cookie",cookie);h.set("origin",origin);h.set("X-OLO-Session-Binding",actor.sessionBinding);return host.fetch(new Request(url,{...init,headers:h}))}});
+ assert.equal((await syncOnce({cache:c,transport:tr})).status,"synced");assert.equal(count(x.d),1);assert.equal(count(x.g),0);assert.equal(count(x.p),0);
+ assert.equal((await call("/auth/logout","POST",cookie)).status,200);assert.equal((await call("/api/v1/lab/ledger","GET",cookie,headers)).status,401);
+ await assert.rejects(createSyntheticLabHost({...options,expectedDigest:"0".repeat(64)}),/digest mismatch/);
+ await assert.rejects(createSyntheticLabHost({...options,assets:{...assets,get:url=>{const a=assets.get(url);return a&&url===origin+"/"?{...a,body:a.body+"changed"}:a}}}),/bytes mismatch/);
+ await assert.rejects(createSyntheticLabHost({...options,origin:"https://example.com"}),/Synthetic HTTPS/);
+});
