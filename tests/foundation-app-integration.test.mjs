@@ -781,3 +781,32 @@ test("Foundation Lab: debt terms are separate from cash and explicit payment bre
  assert.equal(l.movements[0].interestAmount,1800);assert.equal(l.movements[0].feeAmount,200);assert.equal(l.movements.length,2);
  assert.equal(count(x.d),0);
 });
+
+test("Foundation Lab: statement checkpoint preserves previous payments, cash, budget and same-day subsequent principal",async t=>{
+ const x=await setup(t),data=fixture();data.categories.push({id:"debt",name:"Debt",type:"Pago deuda"});await seed(x.a,JSON.stringify(data));
+ const cmd=async command=>x.a.specializedCommand({command,asOf,expectedGeneration:(await x.a.view(asOf)).generation});
+ const id="synthetic-statement-card";
+ await cmd({kind:"createDebt",id,name:"Statement card",type:"Tarjeta",amount:50000});
+ await cmd({kind:"debtPayment",id:"synthetic-before-statement",debtId:id,amount:10000,principal:8000,period:"p",categoryId:"debt"});
+ const before=await x.a.view(asOf,{},"debts");
+ const statement={kind:"recordDebtStatement",id:"synthetic-statement-record",debtId:id,amount:45000,reference:"Synthetic statement"};
+ await assert.rejects(cmd(statement),/Explicit statement/);
+ await cmd({...statement,confirmation:"confirm-synthetic-statement-balance"});
+ const after=await x.a.view(asOf,{},"debts");assert.equal(after.specializedForm.debts[0].remaining,45000);assert.equal(after.specializedForm.debts[0].statement.before,42000);assert.equal(after.specializedForm.debts[0].statement.afterSeq,1);
+ assert.deepEqual(after.financial.budget,before.financial.budget);assert.equal(after.financial.operatingBalance.evidenceCRC,90000);
+ await assert.rejects(cmd({...statement,id:"synthetic-statement-repeat",confirmation:"confirm-synthetic-statement-balance"}),/one statement per date/);
+ await cmd({kind:"debtPayment",id:"synthetic-after-statement",debtId:id,amount:5000,principal:4000,period:"p",categoryId:"debt"});
+ const v=await x.a.view(asOf,{},"debts");assert.equal(v.specializedForm.debts[0].remaining,41000);assert.equal(v.financial.operatingBalance.evidenceCRC,85000);
+ const result=await x.a.simulateDebt({debtId:id,payment:10000,annualRate:0,asOf});
+ assert.equal(result.months,5);assert.equal(result.totalPaid,41000);assert.equal(result.rows.at(-1).payment,1000);assert.equal(result.persisted,false);
+ const low=await x.a.simulateDebt({debtId:id,payment:100,annualRate:24,asOf});assert.equal(low.status,"payment_insufficient");
+ assert.equal((await x.a.view(asOf)).generation,v.generation);assert.equal(count(x.d),0);
+});
+test("Foundation Lab: fixed monthly simulation calculates rounded interest and final partial payment",async t=>{
+ const x=await setup(t);await seed(x.a);const id="synthetic-interest-loan";
+ await x.a.specializedCommand({command:{kind:"createDebt",id,name:"Synthetic loan",type:"Préstamo",amount:1000,installment:510,annualRate:12},expectedGeneration:1,asOf});
+ const r=await x.a.simulateDebt({debtId:id,payment:510,annualRate:12,asOf});
+ assert.equal(r.status,"estimated");assert.equal(r.months,2);assert.equal(r.totalInterest,15);assert.equal(r.totalPaid,1015);
+ assert.deepEqual(r.rows,[{month:1,payment:510,interest:10,principal:500,remaining:500},{month:2,payment:505,interest:5,principal:500,remaining:0}]);
+ assert.equal((await x.a.view(asOf)).generation,2);assert.equal(count(x.d),0);
+});
