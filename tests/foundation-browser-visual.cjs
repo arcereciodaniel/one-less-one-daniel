@@ -159,6 +159,14 @@ test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only f
  await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Synthetic UI expense"));
  await page.locator("#profileContent").getByRole("spinbutton",{name:/Monto /}).fill("2000");await page.getByRole("button",{name:"Actualizar monto"}).click();
  await page.waitForFunction(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC===393000&&document.querySelector('input[aria-label^="Monto "]')?.value==="2000");
+ await page.getByText("Editar detalles",{exact:true}).click();
+ await page.locator('input[id^="edit-"][id$="-account"]').fill("Cuenta de ensayo");
+ await page.locator('input[id^="edit-"][id$="-paymentMethod"]').fill("Tarjeta");
+ await page.getByRole("button",{name:"Guardar cambios",exact:true}).click();
+ await page.waitForFunction(async()=> (await window.app.view("2026-12-03",{},"movements")).cashForm?.editable[0]?.account==="Cuenta de ensayo");
+ await page.waitForFunction(()=>document.querySelector('input[id^="edit-"][id$="-account"]')?.value==="Cuenta de ensayo"&&!document.querySelector('input[id^="edit-"][id$="-account"]')?.closest("details").open);
+ assert.equal(await page.evaluate(async()=> (await window.app.view("2026-12-03")).financial.operatingBalance.evidenceCRC),393000);
+
  page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"Eliminar",exact:true}).click();await page.waitForFunction(()=>!document.querySelector("#profileContent").innerText.includes("Synthetic UI expense"));
  await page.locator("#filter-search").fill("unmatched synthetic text");await page.getByRole("button",{name:"Aplicar filtros"}).click();await page.waitForFunction(()=>document.querySelector("#profileContent").innerText.includes("Sin registros para mostrar"));
  await page.getByRole("button",{name:"Limpiar filtros"}).click();await page.waitForFunction(()=>document.querySelectorAll("#profileContent tbody tr").length===2);
