@@ -1,0 +1,87 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import {IDBFactory} from "fake-indexeddb";
+import {createLabApplication} from "../foundation/app/src/service/lab-application.mjs";
+import {createLedgerApi} from "../src/foundation/d1/ledger-api.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+const require=createRequire(import.meta.url),backup=require("../src/foundation/backup-storage.js");
+const sql=readFileSync(new URL("../src/foundation/d1/migrations/0001_ledger.sql",import.meta.url),"utf8");
+const origin="https://olo-lab.invalid",productionOrigin="https://olo-prod.invalid",asOf="2026-12-03";
+const fixture=()=>({version:6.2,settings:{fxBuy:490,fxSell:510},periods:[{key:"p",date:"2026-11-28",budgetMonth:"2026-12",fortnight:1,quarter:"2026-T4",opening:100000,categoryBudgets:{food:20000}}],categories:[{id:"food",name:"Food",type:"Gasto"}],movements:[],debts:[],reserves:[],reserveMovements:[],reconciliations:[],opaque:{preserve:"保留"}});
+const movement=(id="synthetic-movement-01",amount=1000)=>({id,date:asOf,type:"Gasto",amount,currency:"CRC",categoryId:"food",period:"p",description:"Synthetic"});
+function binding(t,profile){
+ const d=new DatabaseSync(":memory:",{enableForeignKeyConstraints:true});t.after(()=>d.close());d.exec(sql);d.prepare("INSERT INTO olo_database_identity VALUES(1,?,'lab',1)").run(profile);
+ const cv=a=>a.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x);
+ const wrap=(s,a=[])=>({bind(...b){return wrap(s,b)},async first(){return d.prepare(s).get(...cv(a))??null},async all(){return {success:true,results:d.prepare(s).all(...cv(a))}},exec(){d.prepare(s).run(...cv(a));return {success:true}}});
+ return {d,db:{prepare:wrap,async batch(list){d.exec("BEGIN");try{const a=list.map(x=>x.exec());d.exec("COMMIT");return a}catch(e){d.exec("ROLLBACK");throw e}}}};
+}
+async function setup(t){
+ const d=binding(t,"daniel"),g=binding(t,"glory"),env={OLO_DANIEL_LAB:d.db,OLO_GLORY_LAB:g.db};
+ let actor="daniel",offline=false,drop=false,hook=null;
+ const authorize=async()=>actor?{profile:actor,scopes:["lab"]}:null;
+ const api=createLedgerApi({origin,authenticate:authorize,enableLabWrites:true});
+ const fetcher=async(url,init)=>{if(offline)throw Error("offline");const h=new Headers(init.headers);if(init.method==="PUT")h.set("origin",origin);const r=await api(new Request(url,{method:init.method,headers:h,body:init.body}),env);if(init.method==="PUT"&&hook){const f=hook;hook=null;await f()}if(init.method==="PUT"&&drop){drop=false;throw Error("response lost")}return r};
+ const indexedDB=new IDBFactory(),apps=[];
+ const options={origin,productionOrigin,profile:"daniel",scope:"lab",authorize,indexedDB,fetcher,backup,clock:()=>asOf+"T12:00:00.000Z"};
+ const open=async(extra={})=>{const a=await createLabApplication({...options,...extra});apps.push(a);return a};
+ t.after(()=>apps.forEach(a=>a.lock()));
+ return {a:await open(),open,options,d,g,actor:v=>actor=v,offline:v=>offline=v,drop:()=>drop=true,hook:f=>hook=f};
+}
+async function seed(a,raw=JSON.stringify(fixture())){return a.seed({raw,expectedGeneration:0,confirmation:"synthetic-lab-only"})}
+async function add(a,m){return a.addCashMovement({movement:m,expectedGeneration:(await a.view(asOf)).generation,asOf})}
+const count=x=>x.d.prepare("SELECT count(*) n FROM olo_ledger_revision").get().n;
+test("F3.5: exact seed, local capture, calculated pending balance, verified sync and second device",async t=>{
+ const x=await setup(t),raw=JSON.stringify(fixture(),null,2);assert((await x.a.view(asOf)).empty);
+ await seed(x.a,raw);assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,100000);
+ assert.equal((await x.a.synchronize()).status,"synced");
+ await add(x.a,movement());const v=await x.a.view(asOf);assert(v.pending);assert.equal(v.financial.operatingBalance.evidenceCRC,99000);
+ x.offline(true);assert.equal((await x.a.synchronize()).status,"connection");x.a.lock();x.a=await x.open();
+ assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,99000);
+ x.offline(false);x.drop();assert.equal((await x.a.synchronize()).status,"connection");assert.equal(count(x.d),2);
+ assert.equal((await x.a.synchronize()).status,"synced");assert.equal(count(x.d),2);
+ const b=await x.open({indexedDB:new IDBFactory()});assert.equal((await b.synchronize()).status,"synced");const bv=await b.view(asOf);
+ assert(!bv.pending);assert.equal(bv.financial.operatingBalance.evidenceCRC,99000);assert.equal(count(x.g),0);
+});
+test("F3.5: in-flight edit survives acknowledgement and encrypted backup includes latest draft",async t=>{
+ const x=await setup(t);await seed(x.a);await x.a.synchronize();await add(x.a,movement());
+ x.hook(async()=>{await add(x.a,movement("synthetic-movement-02",2000))});
+ assert.equal((await x.a.synchronize()).status,"pending");
+ const v=await x.a.view(asOf);assert.equal(v.financial.operatingBalance.evidenceCRC,97000);
+ const password="synthetic backup password",p=await x.a.prepareBackup({password,expectedGeneration:v.generation});
+ assert.equal(p.verified,false);assert(!p.text.includes("Synthetic"));
+ const file=new File([p.text],p.id);const receipt=await x.a.verifyBackup({file,password,expectedId:p.id,expectedGeneration:v.generation});
+ assert.equal(receipt.verified,true);assert.equal(receipt.independent,false);assert.equal(receipt.restoreAllowed,false);
+ const recovered=await backup.verifyFile({file,password,profile:"daniel",scope:"lab",expectedId:p.id});
+ assert.deepEqual(JSON.parse(recovered.raw).opaque,fixture().opaque);assert.equal(JSON.parse(recovered.raw).movements.length,2);
+ await add(x.a,movement("synthetic-movement-03",3000));await assert.rejects(x.a.verifyBackup({file,password,expectedId:p.id,expectedGeneration:v.generation}),/changed/);
+});
+test("F3.5: locked session or wrong profile prevents view, capture, backup and sync without clearing data",async t=>{
+ const x=await setup(t);await seed(x.a);await add(x.a,movement());x.actor("glory");
+ await assert.rejects(x.a.view(asOf),/authorization/);await assert.rejects(x.a.synchronize(),/authorization/);
+ await assert.rejects(x.a.prepareBackup({password:"synthetic password",expectedGeneration:2}),/authorization/);
+ const g=await x.open({profile:"glory"});assert((await g.view(asOf)).empty);assert.equal(count(x.g),0);
+ x.actor(null);await assert.rejects(x.open(),/authorization/);
+ x.actor("daniel");assert.equal((await x.a.view(asOf)).financial.operatingBalance.evidenceCRC,99000);
+ x.a.lock();await assert.rejects(x.a.view(asOf),/locked/);
+});
+test("F3.5: no overwrite, stale form, duplicate ID, unsupported specialized workflow or missing FX",async t=>{
+ const x=await setup(t);await seed(x.a);
+ await assert.rejects(seed(x.a),/not empty/);
+ await add(x.a,movement());const v=await x.a.view(asOf);
+ await assert.rejects(add(x.a,movement()),/already recorded/);
+ await assert.rejects(x.a.addCashMovement({movement:movement("synthetic-movement-02"),expectedGeneration:1,asOf}),/changed/);
+ await assert.rejects(add(x.a,{...movement("synthetic-movement-02"),financedDebtId:"d"}),/Specialized/);
+ await assert.rejects(add(x.a,{...movement("synthetic-movement-02"),currency:"USD"}),/Historical conversion/);
+ assert.equal((await x.a.view(asOf)).generation,v.generation);
+ await assert.rejects(x.open({scope:"production"}),/Lab identity/);
+ await assert.rejects(x.open({productionOrigin:origin}),/Lab identity/);
+});
+test("F3.5: conflicting device retains pending arithmetic and does not overwrite server",async t=>{
+ const x=await setup(t);await seed(x.a);await x.a.synchronize();
+ const b=await x.open({indexedDB:new IDBFactory()});await b.synchronize();
+ await add(x.a,movement("synthetic-movement-01",1000));await add(b,movement("synthetic-movement-02",5000));
+ assert.equal((await x.a.synchronize()).status,"synced");assert.equal((await b.synchronize()).status,"conflict");
+ const v=await b.view(asOf);assert(v.pending);assert.equal(v.financial.operatingBalance.evidenceCRC,95000);assert.equal(count(x.d),2);
+});
