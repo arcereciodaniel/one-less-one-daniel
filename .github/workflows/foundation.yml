@@ -1,17 +1,18 @@
-name: Foundation F1 isolated backup tests
+name: Foundation isolated regression tests
 on:
   push:
     branches: ['foundation/**']
-    paths: ['src/foundation/**', 'tests/foundation-*.test.cjs', '.github/workflows/foundation.yml']
+    paths: ['src/foundation/**', 'tests/foundation-*.test.cjs', 'tests/foundation-*.test.mjs', '.github/workflows/foundation.yml']
 permissions:
   contents: read
 jobs:
   backup:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tests/foundation-*.test.cjs
+      - run: npm install --no-save --no-package-lock --ignore-scripts fake-indexeddb@6.2.4
+      - run: node --test tests/foundation-*.test.cjs tests/foundation-*.test.mjs

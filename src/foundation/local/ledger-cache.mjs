@@ -1,0 +1,104 @@
+// F2.4: isolated IndexedDB cache and durable pending snapshot.
+ // No direct network, credentials, migration or production integration.
+const LIMIT=2*1024*1024, enc=new TextEncoder();
+const ensure=(ok,msg)=>{if(!ok)throw Error(msg)};
+const validRevision=n=>Number.isSafeInteger(n)&&n>=0;
+const validId=s=>typeof s==="string"&&/^[a-zA-Z0-9_-]{16,80}$/.test(s);
+const obj=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+function validRaw(raw){
+ ensure(typeof raw==="string"&&raw.length<=LIMIT&&enc.encode(raw).length<=LIMIT&&new TextDecoder("utf-8",{fatal:true}).decode(enc.encode(raw))===raw,"Invalid snapshot encoding or size");
+ let data;try{data=JSON.parse(raw)}catch{throw Error("Invalid snapshot JSON")}
+ ensure(obj(data)&&data.version===6.2&&["periods","movements","debts"].every(k=>Array.isArray(data[k])&&data[k].every(obj)),"Unsupported snapshot");
+ return raw;
+}
+async function digest(raw){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(raw))),x=>x.toString(16).padStart(2,"0")).join("")}
+const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error("IndexedDB request failed"))});
+function done(tx){return new Promise((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||Error("IndexedDB transaction aborted"));tx.onerror=()=>{ /* onabort supplies terminal failure */ };})}
+export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexedDB}={}){
+ ensure(["daniel","glory"].includes(profile)&&["production","lab"].includes(scope),"Invalid local identity");
+ ensure(indexedDB&&typeof indexedDB.open==="function","IndexedDB unavailable");
+ const name="olo-foundation-cache-v1-"+profile+"-"+scope;
+ const opening=indexedDB.open(name,1);
+ let rejected=false;
+ opening.onupgradeneeded=()=>{const db=opening.result;db.createObjectStore("state")};
+ const db=await new Promise((resolve,reject)=>{
+  opening.onblocked=()=>{rejected=true;reject(Error("IndexedDB blocked by another tab"))};
+  opening.onerror=()=>reject(opening.error||Error("IndexedDB unavailable"));
+  opening.onsuccess=()=>{if(rejected)opening.result.close();else resolve(opening.result)};
+ });
+ let closed=false;
+ function close(){closed=true;db.close()}
+ db.onversionchange=close;
+ function validateState(s){
+  ensure(obj(s)&&s.profile===profile&&s.scope===scope&&s.format===1&&validRevision(s.revision)&&validRevision(s.generation),"Local cache identity or structure mismatch");
+  ensure(s.revision===0?s.confirmed===null&&s.digest===null:typeof s.confirmed==="string"&&/^[a-f0-9]{64}$/.test(s.digest),"Invalid confirmed snapshot");
+  ensure(s.pending===null||obj(s.pending)&&validId(s.pending.id)&&s.pending.parent===s.revision&&typeof s.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(s.pending.digest)&&typeof s.pending.inFlight==="boolean","Invalid pending snapshot");
+  return s;
+ }
+ const initial=()=>({profile,scope,format:1,revision:0,generation:0,confirmed:null,digest:null,pending:null});
+ // All state changes read and write within one IndexedDB transaction.
+ // No asynchronous crypto/network operation inside a transaction.
+ async function transact(mode,fn){
+  ensure(!closed,"Local cache closed");
+  const tx=db.transaction("state",mode),end=done(tx);end.catch(()=>{});
+  const store=tx.objectStore("state");
+  try{
+   const value=await req(store.get("ledger"));
+   const s=value===undefined?initial():validateState(value);
+   const change=fn(s);
+   if(mode==="readwrite"&&change!==undefined)await req(store.put(validateState(change),"ledger"));
+   await end;
+   return change===undefined?s:change;
+  }catch(e){try{tx.abort()}catch{}await end.catch(()=>{});throw e}
+ }
+ async function load(){
+  const s=await transact("readonly",x=>x);
+  if(s.confirmed!==null){validRaw(s.confirmed);ensure(await digest(s.confirmed)===s.digest,"Confirmed cache integrity failure")}
+  if(s.pending){validRaw(s.pending.raw);ensure(await digest(s.pending.raw)===s.pending.digest,"Pending cache integrity failure")}
+  return s;
+ }
+ const next=s=>{ensure(s.generation<Number.MAX_SAFE_INTEGER,"Generation exhausted");return s.generation+1};
+ function expected(s,g){ensure(validRevision(g)&&s.generation===g,"Local state changed; reload before editing")}
+ // Seed/refresh only when no pending local edits. Never overwrite a conflict.
+ async function acceptRemote({raw,revision,sha256,expectedGeneration}){
+  validRaw(raw);ensure(validRevision(revision)&&revision>0&&await digest(raw)===sha256,"Remote snapshot integrity failure");
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);ensure(!s.pending,"Unsynced local data");
+   ensure(revision>=s.revision,"Stale remote revision");
+   if(revision===s.revision){ensure(sha256===s.digest&&raw===s.confirmed,"Revision content mismatch");return undefined}
+   return {...s,confirmed:raw,digest:sha256,revision,generation:next(s)};
+  });
+ }
+ // One queued full snapshot (initial transport); not a per-movement sync engine.
+ // A not-yet-sent draft can be replaced only with explicit CAS generation.
+ // Once claimed for upload it is immutable until acknowledged.
+ async function stage({raw,operationId,expectedGeneration}){
+  validRaw(raw);ensure(validId(operationId),"Invalid operation ID");const sha=await digest(raw);
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);
+   ensure(!s.pending?.inFlight,"Pending upload must be resolved first");
+   ensure(!s.pending||s.pending.id!==operationId||s.pending.raw===raw,"Operation ID already used for different data");
+   if(s.pending?.id===operationId)return undefined;
+   return {...s,pending:{id:operationId,parent:s.revision,raw,digest:sha,inFlight:false},generation:next(s)};
+  });
+ }
+ async function claim({operationId,expectedGeneration}){
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);ensure(s.pending?.id===operationId,"Pending operation not found");
+   if(s.pending.inFlight)return undefined;
+   return {...s,pending:{...s.pending,inFlight:true},generation:next(s)};
+  });
+ }
+ // Call ONLY after verified server read-back. Retain local data if mismatch.
+ async function acknowledge({operationId,revision,sha256,expectedGeneration}){
+  const snapshot=await load(),p=snapshot.pending;
+  expected(snapshot,expectedGeneration);
+  ensure(p?.inFlight&&p.id===operationId&&revision===p.parent+1&&sha256===p.digest,"Acknowledgement mismatch");
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);
+   ensure(s.pending?.id===operationId&&s.pending.inFlight&&s.pending.digest===sha256&&s.pending.raw===p.raw,"Pending operation changed");
+   return {...s,confirmed:p.raw,digest:p.digest,revision,pending:null,generation:next(s)};
+  });
+ }
+ return Object.freeze({load,acceptRemote,stage,claim,acknowledge,close});
+}
