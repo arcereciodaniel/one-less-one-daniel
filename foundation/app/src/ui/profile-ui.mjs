@@ -13,6 +13,8 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
  const controller=new AbortController(),signal=controller.signal;
  const text=(id,value)=>{get("#"+id).textContent=value};
  function clear(){snapshot=null;current=null;movementQuery={};body.replaceChildren();for(const id of ["profileIdentity","profilePaydays","profileCurrency"])text(id,"");if(settings.open)settings.close();if(modules.open)modules.close();for(const el of all("header button"))el.disabled=true;status.textContent="Sesión bloqueada. Volvé a ingresar."}
+ let recoveryFileId=null,recoveryGeneration=null,recoveryUrl=null;
+ const revokeRecoveryUrl=()=>{if(recoveryUrl){document.defaultView.URL.revokeObjectURL(recoveryUrl);recoveryUrl=null}};
  let unsubscribe=()=>{};
  function lock(){if(closed)return;closed=true;unsubscribe();controller.abort();revokeRecoveryUrl();recoveryFileId=null;recoveryGeneration=null;get("#labSecurityPanel")?.replaceChildren();clear();prefs.close();app.lock()}
  if(typeof app.onLock==="function")unsubscribe=app.onLock(lock);
@@ -236,8 +238,6 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   body.append(form);
  }
  // Keep recovery controls in Settings, not the primary navigation.
- let recoveryFileId=null,recoveryGeneration=null,recoveryUrl=null;
- const revokeRecoveryUrl=()=>{if(recoveryUrl){document.defaultView.URL.revokeObjectURL(recoveryUrl);recoveryUrl=null}};
  function securityPanel(){
   if(!security)return;
   const panel=get("#labSecurityPanel");if(!panel)return;
@@ -275,7 +275,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    return r.verified?"Archivo verificado. Almacenamiento independiente aún no certificado.":"Archivo no verificado.";
   });
   button("Bloquear dispositivo",async()=>{lock();return ""});
-  button("Cerrar sesión",async()=>{lock();await security.logout();return ""});
+  button("Cerrar sesión",async()=>{lock();try{await security.logout();status.textContent="Sesión cerrada. Volvé a ingresar."}catch{status.textContent="Dispositivo bloqueado. No se pudo confirmar el cierre de sesión en el servidor."}return ""});
  }
  function render(){
   if(closed)return;
