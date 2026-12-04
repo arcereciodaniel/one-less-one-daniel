@@ -1,7 +1,7 @@
 // F3.5: Lab application service. No legacy browser storage or production route.
 // Online identity is required on every command until secure offline unlock exists.
 import {openLocalLedger} from "../../../../src/foundation/local/ledger-cache.mjs";
-import {createTransport,syncOnce} from "../../../../src/foundation/local/sync-engine.mjs";
+import {createTransport,syncOnce,inspectSyncConflict} from "../../../../src/foundation/local/sync-engine.mjs";
 import {createFinancialEngine} from "../engine/financial-engine.mjs";
 import {auditFinancialLedger,recordedCRC} from "../engine/financial-audit.mjs";
 import {createProfileContext,resolveProfilePreferences} from "../profile/profile-context.mjs";
@@ -358,6 +358,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(Number.isFinite(base),"Operating balance requires review");
   await authorized();return {asOf,generation:s.generation,baseCRC:base,incomeCRC:income,expenseCRC:expense,scenarioCRC:base+income-expense,persisted:false};
  }
+ async function reviewSyncConflict(){await authorized();const result=await inspectSyncConflict({cache,transport});await authorized();return result}
  async function synchronize(){await authorized();const result=await syncOnce({cache,transport});await authorized();return result}
  // Back up the exact latest locally stored bytes, including queued drafts.
  // Export is not proof of storage; verification checks the actual selected file.
@@ -376,5 +377,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,prepareBackup,verifyBackup,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,reviewSyncConflict,prepareBackup,verifyBackup,lock});
 }
