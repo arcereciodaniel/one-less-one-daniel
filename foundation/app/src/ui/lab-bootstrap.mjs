@@ -24,7 +24,10 @@ export async function startAuthenticatedLab({document,origin,productionOrigin,pr
  }
  try{
   app=await createLabApplication({origin,productionOrigin,profile,scope:"lab",authorize,indexedDB,fetcher,backup,sessionPolicy:"strict-encrypted-lab",...(sessionClock?{sessionClock}:{}),deviceLifecycle:{document,window:document.defaultView},encryptedCache:{mode,password,confirmation:"synthetic-lab-only"}});
-  ui=await mountProfileUI({document,app,profile,authorize,asOf,indexedDB});
+  ui=await mountProfileUI({document,app,profile,authorize,asOf,indexedDB,security:{logout:async()=>{
+   const r=await fetcher(origin+"/auth/logout",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
+   check(r.ok,"Server logout not confirmed");
+  }}});
   return Object.freeze({app,ui,lock:()=>ui.lock()});
  }catch(e){app?.lock();mounts.delete(root);throw e}
 }
