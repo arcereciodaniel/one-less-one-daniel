@@ -42,6 +42,10 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
   ensure(s.revision===0?s.confirmed===null&&s.digest===null:typeof s.confirmed==="string"&&/^[a-f0-9]{64}$/.test(s.digest),"Invalid confirmed snapshot");
   ensure(s.pending===null||obj(s.pending)&&validId(s.pending.id)&&s.pending.parent===s.revision&&typeof s.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(s.pending.digest)&&typeof s.pending.inFlight==="boolean","Invalid pending snapshot");
   ensure(s.queued==null||obj(s.queued)&&s.pending?.inFlight===true&&validId(s.queued.id)&&s.queued.id!==s.pending.id&&typeof s.queued.raw==="string"&&/^[a-f0-9]{64}$/.test(s.queued.digest),"Invalid queued draft");
+  if(s.reconciliationArchive!==undefined){
+   const a=s.reconciliationArchive;
+   ensure(encryptedStore&&obj(a)&&a.format===1&&validRevision(a.generation)&&a.generation<s.generation&&validRevision(a.revision)&&a.revision>0&&a.revision<s.revision&&typeof a.confirmed==="string"&&/^[a-f0-9]{64}$/.test(a.digest)&&obj(a.pending)&&a.pending.parent===a.revision&&a.pending.inFlight===false&&validId(a.pending.id)&&typeof a.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(a.pending.digest),"Invalid reconciliation archive");
+  }
   return s;
  }
  // All state changes read and write within one IndexedDB transaction.
@@ -75,6 +79,10 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
   if(s.confirmed!==null){validRaw(s.confirmed);ensure(await digest(s.confirmed)===s.digest,"Confirmed cache integrity failure")}
   if(s.pending){validRaw(s.pending.raw);ensure(await digest(s.pending.raw)===s.pending.digest,"Pending cache integrity failure")}
   if(s.queued){validRaw(s.queued.raw);ensure(await digest(s.queued.raw)===s.queued.digest,"Queued cache integrity failure")}
+  if(s.reconciliationArchive){
+   const a=s.reconciliationArchive;validRaw(a.confirmed);validRaw(a.pending.raw);
+   ensure(await digest(a.confirmed)===a.digest&&await digest(a.pending.raw)===a.pending.digest,"Reconciliation archive integrity failure");
+  }
   return s;
  }
  async function load(){return verifyState(await transact("readonly",x=>x))}
@@ -133,5 +141,22 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
    return {...s,confirmed:p.raw,digest:p.digest,revision,pending:s.queued?{...s.queued,parent:revision,inFlight:false}:null,queued:null,generation:next(s)};
   });
  }
- return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,close});
+ // Only an unclaimed local snapshot can be superseded. Claimed operations
+ // need authoritative server receipt resolution first. One archive slot;
+ // no deletion path until independent archive backup is implemented.
+ async function stageReconciliation({remote,raw,operationId,expectedGeneration,expectedPendingId,expectedPendingDigest,proposedDigest}={}){
+  ensure(encryptedStore&&scope==="lab","Encrypted Lab reconciliation required");
+  validRaw(remote?.raw);validRaw(raw);
+  ensure(validRevision(remote.revision)&&remote.revision>0&&await digest(remote.raw)===remote.sha256,"Remote snapshot integrity failure");
+  ensure(validId(operationId)&&operationId!==expectedPendingId&&await digest(raw)===proposedDigest,"Reconciliation proposal integrity failure");
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);
+   ensure(s.confirmed!==null&&s.pending&&s.pending.inFlight===false&&!s.queued&&s.pending.id===expectedPendingId&&s.pending.digest===expectedPendingDigest,"Pending receipt unresolved or local state changed");
+   ensure(!s.reconciliationArchive,"Reconciliation archive occupied");
+   ensure(remote.revision>s.revision,"Newer remote revision required");
+   const reconciliationArchive={format:1,generation:s.generation,revision:s.revision,confirmed:s.confirmed,digest:s.digest,pending:structuredClone(s.pending)};
+   return {...s,confirmed:remote.raw,digest:remote.sha256,revision:remote.revision,pending:{id:operationId,parent:remote.revision,raw,digest:proposedDigest,inFlight:false},queued:null,reconciliationArchive,generation:next(s)};
+  });
+ }
+ return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,stageReconciliation,close});
 }
