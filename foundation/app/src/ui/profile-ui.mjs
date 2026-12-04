@@ -86,7 +86,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   for(const label of ["Categoría","Plan","Real","Restante"]){const th=el("th",label);th.scope="col";tr.append(th)}
   head.append(tr);table.append(head);const tbody=el("tbody");
   for(const r of d.categoryStatus){const row=el("tr");row.append(el("td",r.name));for(const v of [r.plan,r.actual,r.remaining]){const td=el("td",amount(v),"num");row.append(td)}if(r.status==="exceeded"){row.lastElementChild.style.fontWeight="700";row.lastElementChild.setAttribute("aria-label","Excedido: "+amount(r.remaining))}tbody.append(row)}
-  table.append(tbody);wrap.append(table);section.append(wrap);if(!d.categoryStatus.length)section.append(el("p","Sin categorías para consultar.","muted"));body.append(section);
+  table.append(tbody);wrap.append(table);section.append(wrap);if(!d.categoryStatus.length)section.append(el("p","Sin categorías para consultar.","muted"));return section;
  }
  function drawAvailable(info){
   const section=el("section",undefined,"card one-available-note");
@@ -443,12 +443,12 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   status.textContent="Lab · "+(snapshot.empty?"Sin datos":snapshot.pending||snapshot.queued?"Cambios locales pendientes":"Revisión "+snapshot.revision);
   body.replaceChildren();
   if(active==="dashboard"){
-   body.append(card("Saldo operativo hoy",snapshot.financial?amount(snapshot.financial.operatingBalance.status==="review_required"?null:snapshot.financial.operatingBalance.evidenceCRC):"—"));
+   const kpis=el("div",undefined,"lab-kpis");kpis.append(card("Saldo operativo hoy",snapshot.financial?amount(snapshot.financial.operatingBalance.status==="review_required"?null:snapshot.financial.operatingBalance.evidenceCRC):"—"));body.append(kpis);
    if(snapshot.dashboard){
     const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
-    if(d.available)body.append(drawAvailable(d.available));if(d.selection)renderDashboardFilter(d);
+    if(d.available)kpis.append(drawAvailable(d.available));if(d.selection)renderDashboardFilter(d);const layout=el("div",undefined,"lab-dashboard-grid"),analysis=el("div",undefined,"lab-analysis-stack"),history=el("div",undefined,"lab-analysis-stack");layout.append(analysis,history);body.append(layout);
     charts.append(drawChart("Presupuesto vs. real · "+(d.selection?.label??d.month),d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
-    charts.append(drawChart("Flujo de movimientos · "+(d.selection?.label??d.month),[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);if(d.categoryStatus)renderCategoryStatus(d);if(d.liquidity)body.append(drawLiquidity(d.liquidity));if(d.pace)body.append(drawPace(d.pace));if(d.collectionReminders?.length){const panel=el("section",undefined,"v7-card");panel.append(el("h2","Cobros próximos y vencidos"));for(const c of d.collectionReminders.slice(0,5))panel.append(el("p",c.person+" · "+c.description+" · "+new Intl.NumberFormat("es-CR",{style:"currency",currency:c.currency}).format(c.remaining)+" · "+c.dueDate+(c.dueDate<asOf?" · Vencido":""),"muted"));if(d.collectionReminders.length>5)panel.append(el("p","Consultá los demás en Cobros.","muted"));body.append(panel)}body.append(card("Reembolsos del intervalo",amount(d.reimbursements)));body.append(card("Presupuesto restante del intervalo",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
+    charts.append(drawChart("Flujo de movimientos · "+(d.selection?.label??d.month),[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));analysis.append(charts);if(d.categoryStatus)analysis.append(renderCategoryStatus(d));if(d.liquidity)history.append(drawLiquidity(d.liquidity));if(d.pace)history.append(drawPace(d.pace));if(d.collectionReminders?.length){const panel=el("section",undefined,"v7-card");panel.append(el("h2","Cobros próximos y vencidos"));for(const c of d.collectionReminders.slice(0,5))panel.append(el("p",c.person+" · "+c.description+" · "+new Intl.NumberFormat("es-CR",{style:"currency",currency:c.currency}).format(c.remaining)+" · "+c.dueDate+(c.dueDate<asOf?" · Vencido":""),"muted"));if(d.collectionReminders.length>5)panel.append(el("p","Consultá los demás en Cobros.","muted"));body.append(panel)}body.append(card("Reembolsos del intervalo",amount(d.reimbursements)));body.append(card("Presupuesto restante del intervalo",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
    }
    if(cfg.displayCurrency==="USD"&&snapshot.financial){const p=document.createElement("p");p.className="muted";p.textContent="Equivalente de visualización con tasa de referencia; no modifica movimientos históricos.";body.append(p)}
   }else if(snapshot.moduleView){
