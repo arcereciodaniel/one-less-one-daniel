@@ -12,14 +12,27 @@ const charges=l=>l.sharedCharges||[];
 function debtState(l,d,asOf){
  const currency=d.foundationCurrency??"CRC";
  if(d.foundationDebt!==true||!["CRC","USD"].includes(currency)||!cents(d.crc)||!cents(d.usd)||(currency==="CRC"?d.usd!==0:d.crc!==0)||!dateOK(d.openingDate)||d.openingDate>asOf||d.balanceAdjustments?.length)return null;
+ const statements=d.foundationStatements??[];
+ if(!Array.isArray(statements)||statements.some((r,i)=>!r||!idOK(r.id)||!dateOK(r.date)||r.date<d.openingDate||r.date>asOf||!cents(r.amount)||!cents(r.before)||!Number.isSafeInteger(r.afterSeq)||r.afterSeq<0||r.afterSeq>(l.movementSeq??0)||r.currency!==currency||!label(r.reference)||(i>0&&(r.date<=statements[i-1].date||r.afterSeq<statements[i-1].afterSeq))))return null;
  let n=units(currency==="CRC"?d.crc:d.usd);
- for(const m of l.movements.filter(m=>m.debtId===d.id||m.financedDebtId===d.id||(!m.debtId&&m.type==="Pago deuda"&&m.debt===d.name))){
-  if(m.foundationSpecialized!==true||m.currency!==currency||recordedCRC(m,"pay").value===null||!cents(m.amount)||!dateOK(m.date)||m.date<d.openingDate||m.date>asOf)return null;
+ const rows=l.movements.filter(m=>m.debtId===d.id||m.financedDebtId===d.id||(!m.debtId&&m.type==="Pago deuda"&&m.debt===d.name));
+ if(rows.some(m=>!Number.isSafeInteger(m.seq)||m.seq<=0||m.seq>(l.movementSeq??0))||new Set(rows.map(m=>m.seq)).size!==rows.length)return null;
+ rows.sort((a,b)=>a.seq-b.seq);
+ let i=0,last=d.openingDate;
+ function advance(m){
+  if(m.foundationSpecialized!==true||m.currency!==currency||recordedCRC(m,"pay").value===null||!cents(m.amount)||!dateOK(m.date)||m.date<last||m.date>asOf)return false;
+  last=m.date;
   if(m.type==="Gasto"&&m.financedDebtId===d.id&&!m.debtId&&d.type==="Tarjeta")n+=units(m.amount);
   else if(m.type==="Pago deuda"&&m.debtId===d.id&&!m.financedDebtId&&cents(m.principalAmount)&&m.principalAmount<=m.amount)n-=units(m.principalAmount);
-  else return null;
-  if(n<0||!Number.isSafeInteger(n))return null;
+  else return false;
+  return n>=0&&Number.isSafeInteger(n);
  }
+ for(const r of statements){
+  while(i<rows.length&&rows[i].seq<=r.afterSeq){if(rows[i].date>r.date||!advance(rows[i++]))return null}
+  if(last>r.date||n!==units(r.before))return null;
+  n=units(r.amount);last=r.date;
+ }
+ while(i<rows.length)if(!advance(rows[i++]))return null;
  return n/100;
 }
 function chargeState(l,c,asOf){
@@ -68,7 +81,7 @@ export function specializedModel(l,asOf,module){
  const periods=l.periods.filter(p=>dateOK(p.date)&&p.date<=asOf).sort((a,b)=>b.date.localeCompare(a.date));
  const categories=l.categories.filter(c=>["Gasto","Ingreso","Pago deuda"].includes(c.type)&&c.active!==false).map(c=>({id:c.id,name:c.name,type:c.type}));
  return {period:periods[0]?key(periods[0]):null,categories,
-  debts:module==="debts"?l.debts.filter(d=>d.foundationDebt===true).map(d=>({id:d.id,name:d.name,type:d.type,currency:d.foundationCurrency??"CRC",remaining:debtState(l,d,asOf),terms:structuredClone(d.foundationTerms??{}),payments:debtState(l,d,asOf)===null?null:debtPaymentSummary(l,d,asOf),active:d.status!=="archived"})):[],
+  debts:module==="debts"?l.debts.filter(d=>d.foundationDebt===true).map(d=>({id:d.id,name:d.name,type:d.type,currency:d.foundationCurrency??"CRC",remaining:debtState(l,d,asOf),terms:structuredClone(d.foundationTerms??{}),payments:debtState(l,d,asOf)===null?null:debtPaymentSummary(l,d,asOf),statement:structuredClone(d.foundationStatements?.at(-1)??null),active:d.status!=="archived"})):[],
   groups:module==="shared"?(l.sharedChargeGroups||[]).filter(g=>g.foundationGroup===true).map(g=>{const members=charges(l).filter(c=>c.groupId===g.id),balances=members.map(c=>chargeState(l,c,asOf));return {id:g.id,name:g.name,currency:g.splitFare.currency,total:g.splitFare.totalAmount,self:g.splitFare.selfAmount,members:members.length,remaining:balances.some(n=>n===null)||members.length!==g.foundationMemberCount?null:balances.reduce((a,b)=>a+units(b),0)/100}}):[],
   charges:module==="shared"?charges(l).filter(c=>c.foundationCharge===true).map(c=>({id:c.id,person:c.person,description:c.description,currency:c.currency,groupId:c.groupId||"",remaining:chargeState(l,c,asOf)})):[]};
 }
@@ -89,9 +102,9 @@ function append(l,m,at,asOf){
 }
 export function applySpecialized(l,command,asOf,at){
  check(command&&typeof command==="object"&&!Array.isArray(command)&&dateOK(asOf)&&uniqueId(l,command.id),"Invalid or duplicate operation ID");
- const c=command,allowed={createDebt:["name","type","amount","currency","minimum","installment","limit","annualRate","dueDay"],updateDebtTerms:["debtId","minimum","installment","limit","annualRate","dueDay"],debtPayment:["debtId","amount","principal","interest","fees","period","categoryId","fxBuy","fxSell","fxDate"],financedPurchase:["debtId","amount","period","categoryId","description","fxBuy","fxSell","fxDate"],createGroup:["name","amount","currency","selfAmount","participants"],createCharge:["person","description","amount","currency"],collect:["chargeId","amount","period","categoryId","kindOfCash","fxBuy","fxSell","fxDate"]}[c.kind];
+ const c=command,allowed={createDebt:["name","type","amount","currency","minimum","installment","limit","annualRate","dueDay"],updateDebtTerms:["debtId","minimum","installment","limit","annualRate","dueDay"],recordDebtStatement:["debtId","amount","reference","confirmation"],debtPayment:["debtId","amount","principal","interest","fees","period","categoryId","fxBuy","fxSell","fxDate"],financedPurchase:["debtId","amount","period","categoryId","description","fxBuy","fxSell","fxDate"],createGroup:["name","amount","currency","selfAmount","participants"],createCharge:["person","description","amount","currency"],collect:["chargeId","amount","period","categoryId","kindOfCash","fxBuy","fxSell","fxDate"]}[c.kind];
  check(allowed&&Object.keys(c).every(k=>["kind","id",...allowed].includes(k)),"Unsupported operation fields");
- check(c.kind==="updateDebtTerms"||cents(c.amount)&&(c.kind==="createDebt"||c.amount>0),"Invalid amount");
+ check(c.kind==="updateDebtTerms"||cents(c.amount)&&(["createDebt","recordDebtStatement"].includes(c.kind)||c.amount>0),"Invalid amount");
  let delta=0,record;
  if(c.kind==="createDebt"){
   check(label(c.name)&&["Tarjeta","Préstamo"].includes(c.type)&&!l.debts.some(d=>String(d.name).trim().toLocaleLowerCase("es")===c.name.trim().toLocaleLowerCase("es")),"Invalid or duplicate debt");
@@ -102,6 +115,16 @@ export function applySpecialized(l,command,asOf,at){
   const ds=l.debts.filter(d=>d.id===c.debtId),d=ds[0];check(ds.length===1&&d.status!=="archived"&&debtState(l,d,asOf)!==null,"Only new verified-record single-currency debt supported");
   const before=structuredClone(d.foundationTerms??{}),patch=debtTerms(d,c);check(Object.keys(patch).length>0,"No debt terms supplied");
   d.foundationTerms={...before,...patch};record={debtId:d.id,before,after:structuredClone(d.foundationTerms)};
+ }else if(c.kind==="recordDebtStatement"){
+  const ds=l.debts.filter(d=>d.id===c.debtId),d=ds[0],balance=d&&debtState(l,d,asOf);
+  check(ds.length===1&&balance!==null&&d.status!=="archived","Only new verified-record single-currency debt supported");
+  check(c.confirmation==="confirm-synthetic-statement-balance"&&label(c.reference),"Explicit statement evidence required");
+  check(!d.foundationStatements?.length||d.foundationStatements.at(-1).date<asOf,"Only one statement per date");
+  const afterSeq=l.movementSeq??0;
+  check(Number.isSafeInteger(afterSeq)&&afterSeq>=0,"Invalid statement sequence");
+  record={id:c.id,date:asOf,afterSeq,currency:d.foundationCurrency??"CRC",before:balance,amount:c.amount,reference:c.reference.trim()};
+  d.foundationStatements=[...(d.foundationStatements??[]),record];
+  check(debtState(l,d,asOf)===c.amount,"Statement arithmetic mismatch");
  }else if(c.kind==="debtPayment"||c.kind==="financedPurchase"){
   const ds=l.debts.filter(d=>d.id===c.debtId),d=ds[0],balance=d&&debtState(l,d,asOf);
   check(ds.length===1&&balance!==null&&d.status!=="archived","Only new verified-record single-currency debt supported");
@@ -148,4 +171,19 @@ export function applySpecialized(l,command,asOf,at){
  check(Array.isArray(l.foundationSpecializedAudit),"Invalid specialized audit");
  l.foundationSpecializedAudit.push({id:c.id,kind:c.kind,at,record:structuredClone(record)});
  return delta;
+}
+
+// Hypothetical fixed monthly payment, no new charges or fees. The recorded
+// statement/terms are user assertions, not independently verified evidence.
+export function previewDebtPlan(l,{debtId,payment,annualRate},asOf){
+ const matches=l.debts.filter(d=>d.id===debtId),d=matches[0],balance=d&&debtState(l,d,asOf);
+ check(matches.length===1&&balance!==null&&d.status!=="archived"&&cents(payment)&&payment>0&&cents(annualRate)&&annualRate<=100,"Invalid debt simulation");
+ let remaining=units(balance),interest=0,paid=0;const rows=[];
+ for(let month=1;remaining>0&&month<=360;month++){
+  const charge=Math.round(remaining*annualRate/1200);
+  if(units(payment)<=charge)return {status:"payment_insufficient",currency:d.foundationCurrency??"CRC",opening:balance,months:null,rows:[],persisted:false};
+  const amount=Math.min(units(payment),remaining+charge),principal=amount-charge;
+  remaining-=principal;interest+=charge;paid+=amount;rows.push({month,payment:amount/100,interest:charge/100,principal:principal/100,remaining:remaining/100});
+ }
+ return {status:remaining===0?"estimated":"horizon_exceeded",currency:d.foundationCurrency??"CRC",opening:balance,months:remaining===0?rows.length:null,totalPaid:paid/100,totalInterest:interest/100,remaining:remaining/100,rows,persisted:false};
 }
