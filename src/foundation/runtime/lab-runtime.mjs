@@ -37,7 +37,7 @@ export async function createLabRuntime({origin,productionOrigin,env,clientId,cli
    if(authRoutes.has(url.pathname)){
     await preflight();return auth.handle(request);
    }
-   if(url.pathname!=="/api/v1/lab/ledger"||url.search)return reply(404,"not_found");
+   if(!["/api/v1/lab/ledger","/api/v1/lab/ledger/receipt"].includes(url.pathname)||url.search)return reply(404,"not_found");
    const expected=request.headers.get("x-olo-expected-profile");
    if(!["daniel","glory"].includes(expected))return reply(403,"profile_confirmation_required");
    await preflight();return api(request,bindings);
