@@ -40,23 +40,12 @@ jobs:
               return value
           try:
               w = get("/workers/scripts")
-              d = get("/d1/database?per_page=100&page=1&fields=name")
               workers = w["result"]
-              dbs = d["result"]
               if not all(isinstance(x, dict) and isinstance(x.get("id"),str) for x in workers):
                   raise ValueError()
-              if not all(isinstance(x, dict) and isinstance(x.get("name"),str) for x in dbs):
-                  raise ValueError()
-              info = d.get("result_info",{})
-              if info.get("total_count") != len(dbs):
-                  raise ValueError()
-              names = {"olo-foundation-lab-auth","olo-foundation-lab-daniel","olo-foundation-lab-glory"}
-              print("Workers inventory connection: OK")
-              print("D1 inventory connection: OK")
-              print("Database count:", len(dbs))
-              print("Proposed worker name unoccupied:", not any(x["id"]=="olo-foundation-lab" for x in workers))
-              print("Proposed database names unoccupied:", not any(x["name"] in names for x in dbs))
-              print("Three slots under ten-database free limit:", len(dbs)+3 <= 10)
+              print("Workers metadata connection: OK")
+              print("Proposed worker name unoccupied in returned inventory:", not any(x["id"]=="olo-foundation-lab" for x in workers))
+              print("D1 inventory requires manual review; no D1 access requested.")
               print("Actual billing plan not verified. No provider changes performed.")
           except Exception:
               raise SystemExit("Inventory request failed or response incomplete. No response body or credentials logged.") from None
