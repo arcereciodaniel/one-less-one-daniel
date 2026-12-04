@@ -64,6 +64,13 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
   for(const p of points)details.append(el("p",p.date+" · "+amount(p.balanceCRC),"muted"));
   section.append(details);return section;
  }
+ function drawAvailable(info){
+  const section=el("section",undefined,"card one-available-note");
+  section.append(el("div","Disponible estimado","label"),el("strong",amount(info.availableCRC),"one-available-value"));
+  if(info.status!=="estimated"){section.append(el("p",info.reason==="calendar_incomplete"?"Completá los períodos del mes financiero.":info.reason==="no_plan"?"Asigná los egresos previstos.":"Revisá los datos y asignaciones antes de estimar.","muted"));return section}
+  section.append(el("p","Después de cubrir los egresos previstos hasta "+info.horizon+".","muted"));
+  const detail=el("details");detail.append(el("summary","Ver cálculo"),el("p","Saldo operativo: "+amount(info.balanceCRC)),el("p","Compromisos pendientes: "+amount(info.pendingCRC)),el("p","No incluye ingresos futuros ni gastos sin presupuestar. No equivale al saldo bancario.","muted"));section.append(detail);return section;
+ }
  function drawPace(p){
   const section=el("section",undefined,"v7-card");section.append(el("h2","Ritmo de gasto"));
   const row=(label,ratio)=>{const line=el("div",undefined,"muted");line.textContent=label+" · "+(Number.isFinite(ratio)?new Intl.NumberFormat("es-CR",{style:"percent",maximumFractionDigits:1}).format(ratio):"Por revisar");section.append(line);if(Number.isFinite(ratio)){const track=el("div");track.style.cssText="height:6px;background:var(--border);border-radius:4px;margin:6px 0 12px";const bar=el("div");bar.style.cssText="height:100%;border-radius:4px;background:currentColor;width:"+Math.min(100,Math.max(0,ratio*100))+"%";track.append(bar);section.append(track)}};
@@ -328,6 +335,7 @@ export async function mountProfileUI({document,app,profile,authorize,asOf,indexe
    body.append(card("Saldo operativo hoy",snapshot.financial?amount(snapshot.financial.operatingBalance.status==="review_required"?null:snapshot.financial.operatingBalance.evidenceCRC):"—"));
    if(snapshot.dashboard){
     const d=snapshot.dashboard,charts=el("div",undefined,"one-dashboard-analytics-grid");
+    if(d.available)body.append(drawAvailable(d.available));
     charts.append(drawChart("Presupuesto vs. real · "+d.month,d.budget.map(r=>({name:r.name,values:[r.plan,r.actual]})),["Plan (tasa actual)","Real registrado"]));
     charts.append(drawChart("Flujo de movimientos · "+d.month,[{name:"Ingresos y salidas",values:[d.flow.income,d.flow.outflow]}],["Ingresos","Salidas"]));body.append(charts);if(d.liquidity)body.append(drawLiquidity(d.liquidity));if(d.pace)body.append(drawPace(d.pace));body.append(card("Reembolsos del mes",amount(d.reimbursements)));body.append(card("Presupuesto restante del mes",amount(d.budgetRemaining)));body.append(el("p",d.flowNote,"muted"));
    }
