@@ -374,3 +374,32 @@ test("F5.2.6c: derived group IDs cannot collide with existing operations, duplic
  await assert.rejects(cmd(group),/Duplicate participant/);await add(a,movement(id+"-1",1000));
  const gen=(await a.view(asOf)).generation;await assert.rejects(cmd({...group,participants:[{person:"A",amount:50},{person:"B",amount:50}]}),/Duplicate group participant ID/);assert.equal((await a.view(asOf)).generation,gen);
 });
+
+test("F5.2.6d: USD reserve native balance, historical transfers, yield and goal use have distinct cash effects",async t=>{
+ const x=await setup(t);await seed(x.a);const a=x.a,cmd=async command=>a.capitalCommand({command,expectedGeneration:(await a.view(asOf)).generation,asOf}),id="synthetic-usd-reserve";
+ await cmd({kind:"createReserve",id,name:"Trip",type:"goal",currency:"USD",target:100,budgetCategoryId:"food"});
+ const pay={kind:"reserveTransfer",id:"synthetic-usd-deposit",reserveId:id,type:"Aporte",amount:40};
+ await assert.rejects(cmd(pay),/historical reserve FX/);await cmd({...pay,fxBuy:480,fxSell:500,fxDate:asOf});
+ await cmd({kind:"reserveTransfer",id:"synthetic-usd-yield",reserveId:id,type:"Rendimiento",amount:5});
+ await cmd({kind:"reserveTransfer",id:"synthetic-usd-use-01",reserveId:id,type:"Uso objetivo",amount:10});
+ await cmd({kind:"reserveTransfer",id:"synthetic-usd-return",reserveId:id,type:"Retiro a operación",amount:15,fxBuy:490,fxSell:510,fxDate:asOf});
+ const v=await a.view(asOf,{},"capital");assert.equal(v.capitalForm.reserves[0].currency,"USD");assert.equal(v.capitalForm.reserves[0].balance,20);assert.equal(v.financial.operatingBalance.evidenceCRC,87350);assert.equal(v.financial.budget.actualCRC[0].amountCRC,20000);
+ await assert.rejects(cmd({kind:"reserveTransfer",id:"synthetic-usd-overuse",reserveId:id,type:"Uso objetivo",amount:21}),/Insufficient/);assert.equal((await a.synchronize()).status,"synced");
+ const other=await x.open({indexedDB:new IDBFactory()});await other.synchronize();assert.equal((await other.view(asOf,{},"capital")).capitalForm.reserves[0].balance,20);
+});
+test("F5.2.6d: project commitment matched to actual expense once, remaining in native currency",async t=>{
+ const x=await setup(t);await seed(x.a);const a=x.a,cmd=async command=>a.capitalCommand({command,expectedGeneration:(await a.view(asOf)).generation,asOf}),id="synthetic-plan-project",plan="synthetic-plan-item-01";
+ await cmd({kind:"createProject",id,name:"Trip",budget:300,currency:"USD"});await cmd({kind:"createPlan",id:plan,projectId:id,name:"Hotel",amount:100,dueDate:"2026-12-10"});
+ const m={...movement("synthetic-plan-expense",40),currency:"USD",fxBuy:480,fxSell:500,fxDate:asOf};await add(a,m);
+ await cmd({kind:"linkProject",id:"synthetic-plan-link-01",projectId:id,planId:plan,movementId:m.id});
+ const v=await a.view(asOf,{},"projects");assert.equal(v.capitalForm.projects[0].plans[0].actual,40);assert.equal(v.capitalForm.projects[0].plans[0].remaining,60);assert.equal(v.financial.operatingBalance.evidenceCRC,80000);assert.equal(v.financial.budget.actualCRC[0].amountCRC,20000);
+ await assert.rejects(cmd({kind:"linkProject",id:"synthetic-plan-link-02",projectId:id,planId:plan,movementId:m.id}),/already linked/);
+ await add(a,movement("synthetic-plan-crc-exp",1000));await assert.rejects(cmd({kind:"linkProject",id:"synthetic-plan-link-03",projectId:id,planId:plan,movementId:"synthetic-plan-crc-exp"}),/same-currency/);
+});
+test("F5.2.6d: future period scenario starts from actual cash, excludes current period and stops on missing FX",async t=>{
+ const x=await setup(t),l=fixture();l.categories.push({id:"salary",name:"Salary",type:"Ingreso"});
+ l.periods.push({key:"f1",date:"2026-12-14",budgetMonth:"2026-12",fortnight:2,opening:null,categoryBudgets:{salary:30000,food:10000}},{key:"f2",date:"2026-12-28",budgetMonth:"2027-01",fortnight:1,opening:null,categoryBudgets:{food:20},categoryBudgetCurrencies:{food:"USD"}});
+ await seed(x.a,JSON.stringify(l));await add(x.a,movement("synthetic-forecast-exp",1000));const v=await x.a.view(asOf,{modules:{future:true}},"future");
+ assert.equal(v.futurePlan.baseCRC,99000);assert.deepEqual(v.futurePlan.rows,[{date:"2026-12-14",period:"f1",incomeCRC:30000,expenseCRC:10000,endingCRC:119000},{date:"2026-12-28",period:"f2",incomeCRC:0,expenseCRC:10200,endingCRC:108800}]);assert.equal((await x.a.view(asOf)).generation,v.generation);
+ const y=await x.open({indexedDB:new IDBFactory()});delete l.settings.fxSell;await seed(y,JSON.stringify(l));const q=await y.view(asOf,{modules:{future:true}},"future");assert.equal(q.futurePlan.rows[0].endingCRC,120000);assert.equal(q.futurePlan.rows[1].endingCRC,null);
+});
