@@ -6,7 +6,7 @@ import {createFinancialEngine} from "../engine/financial-engine.mjs";
 import {auditFinancialLedger,recordedCRC} from "../engine/financial-audit.mjs";
 import {createProfileContext,resolveProfilePreferences} from "../profile/profile-context.mjs";
 import {moduleReadModel} from "./module-read-model.mjs";
-import {applySpecialized,specializedModel} from "./specialized-operations.mjs";
+import {applySpecialized,specializedModel,previewDebtPlan} from "./specialized-operations.mjs";
 import {applyCapital,capitalModel,mobileDraft} from "./capital-operations.mjs";
 import {nextPeriod,calendarModel,incomePreview,applyIncomeSchedule,remainingFinancialHorizon} from "./budget-calendar.mjs";
 const check=(ok,message)=>{if(!ok)throw Error(message)};
@@ -487,6 +487,12 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
   return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
  }
+ async function simulateDebt({debtId,payment,annualRate,asOf}={}){
+  check(dateOK(asOf),"Invalid simulation date");
+  const s=await state();check(working(s)!==null,"Empty Lab ledger");
+  const result=previewDebtPlan(parse(working(s)),{debtId,payment,annualRate},asOf);
+  await authorized();return {...result,generation:s.generation};
+ }
  async function specializedCommand({command,expectedGeneration,asOf}={}){
   check(dateOK(asOf),"Invalid audit date");
   const s=await state();check(s.generation===expectedGeneration&&working(s)!==null,"Local ledger changed; refresh first");
@@ -498,6 +504,7 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   const delta=applySpecialized(ledger,command,asOf,at);
   requireAudit(ledger,asOf);const after=auditFinancialLedger({ledger,asOf});
   check(Number.isFinite(before.operatingBalance.evidenceCRC)&&Number.isFinite(after.operatingBalance.evidenceCRC)&&Math.abs(after.operatingBalance.evidenceCRC-before.operatingBalance.evidenceCRC-delta)<0.005,"Specialized cash delta mismatch");
+  if(command.kind==="recordDebtStatement"||command.kind==="updateDebtTerms")check(JSON.stringify(before.budget.actualCRC)===JSON.stringify(after.budget.actualCRC),"Debt metadata changed budget history");
   await authorized();const stage=s.pending?.inFlight?cache.stageNext:cache.stage;
   return summary(await stage({raw:JSON.stringify(ledger),operationId:op(),expectedGeneration}));
  }
@@ -606,5 +613,5 @@ export async function createLabApplication({origin,productionOrigin,profile,scop
   check(!closed&&latest.generation===expectedGeneration&&result.raw===raw,"Backup does not match current generation");
   return {...result.receipt,independent:false,restoreAllowed:false,generation:expectedGeneration};
  }
- return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,rehearseDeviceRecovery,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,onLock,lock});
+ return Object.freeze({view,seed,addCashMovement,changeCashMovement,budgetCommand,previewIncome,specializedCommand,simulateDebt,capitalCommand,previewMobile,commitMobile,simulateCash,synchronize,recoverSyncReceipt,reviewSyncConflict,previewSyncReconciliation,applySyncReconciliation,rehearseDeviceRecovery,prepareDeviceRecovery,verifyDeviceRecovery,prepareBackup,verifyBackup,onLock,lock});
 }
