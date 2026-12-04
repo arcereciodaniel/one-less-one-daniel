@@ -23,6 +23,7 @@
   insist(typeof raw==="string","Ledger must be the original JSON text");
   const bytes=encoder.encode(raw);
   insist(bytes.length>0&&bytes.length<=MAX_BYTES,"Ledger size outside supported bounds");
+  insist(decoder.decode(bytes)===raw,"Ledger is not losslessly representable as UTF-8");
   const ledger=JSON.parse(raw);
   insist(record(ledger)&&typeof ledger.version==="number"&&Number.isFinite(ledger.version)&&ledger.version>0,"Invalid ledger schema identifier");
   for(const k of ["periods","movements","debts"])insist(Array.isArray(ledger[k])&&ledger[k].every(record),"Invalid ledger collection: "+k);
