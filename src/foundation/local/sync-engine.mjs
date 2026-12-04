@@ -1,0 +1,81 @@
+// Snapshot synchronization rehearsal. Explicit invocation, no background timers.
+// Production writes remain disabled by the server. No silent merge or data deletion.
+const MAX=2*1024*1024,enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const validRevision=n=>Number.isSafeInteger(n)&&n>=0;
+const validId=s=>typeof s==="string"&&/^[a-zA-Z0-9_-]{16,80}$/.test(s);
+const validDigest=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+export class SyncError extends Error{constructor(code){super(code);this.code=code}}
+const fail=code=>{throw new SyncError(code)};
+async function hash(raw){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(raw))),b=>b.toString(16).padStart(2,"0")).join("")}
+async function boundedText(r,limit){
+ if(!r.body)fail("invalid_response");
+ const reader=r.body.getReader(),chunks=[];let size=0;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();fail("invalid_response")}chunks.push(value)}}finally{reader.releaseLock()}
+ const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.byteLength}
+ try{return dec.decode(bytes)}catch{fail("invalid_response")}
+}
+export function createTransport({origin,profile,scope,fetcher=fetch}){
+ const u=new URL(origin);
+ assert(u.protocol==="https:"&&u.origin===origin&&["daniel","glory"].includes(profile)&&["lab","production"].includes(scope),"Invalid transport identity");
+ const url=origin+"/api/v1/"+scope+"/ledger";
+ async function call(method,headers={},body){
+  let r;try{r=await fetcher(url,{method,headers:{"X-OLO-Expected-Profile":profile,...headers},body,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)})}catch{fail("connection")}
+  if(r.status===401||r.status===403)fail("authorization");
+  if(r.status===409)fail("conflict");
+  if(r.status===507||r.status===413)fail("capacity");
+  if(r.status===404&&method==="GET"){
+   let error;try{error=JSON.parse(await boundedText(r,4096))}catch{fail("invalid_response")}
+   if(error.error==="ledger_empty")return null;
+  }
+  if(!r.ok)fail("service");
+  if(r.headers.get("X-OLO-Profile")!==profile||r.headers.get("X-OLO-Scope")!==scope)fail("identity");
+  return r;
+ }
+ async function pull(){
+  const r=await call("GET");if(r===null)return null;
+  const revision=Number(r.headers.get("X-OLO-Revision")),sha256=r.headers.get("X-OLO-SHA256"),raw=await boundedText(r,MAX);
+  if(!validRevision(revision)||revision===0||!validDigest(sha256)||await hash(raw)!==sha256)fail("integrity");
+  return {revision,sha256,raw};
+ }
+ async function push(p){
+  if(scope!=="lab")fail("authorization");
+  if(!validId(p.id)||!validRevision(p.parent)||!validDigest(p.digest)||typeof p.raw!=="string"||enc.encode(p.raw).length>MAX||await hash(p.raw)!==p.digest)fail("integrity");
+  const r=await call("PUT",{"Content-Type":"application/json","X-OLO-Parent-Revision":String(p.parent),"X-OLO-Operation-Id":p.id},p.raw);
+  let result;try{result=JSON.parse(await boundedText(r,4096))}catch{fail("invalid_response")}
+  // Server receipt is issued only after server-side persisted read-back.
+  if(result?.operationId!==p.id||result.revision!==p.parent+1||result.digest!==p.digest||typeof result.replayed!=="boolean")fail("integrity");
+  return {operationId:p.id,revision:result.revision,sha256:result.digest};
+ }
+ return Object.freeze({profile,scope,pull,push});
+}
+function samePending(a,b){return !!a&&!!b&&a.id===b.id&&a.parent===b.parent&&a.digest===b.digest&&a.raw===b.raw}
+export async function syncOnce({cache,transport}){
+ try{
+  let state=await cache.load();
+  if(state.profile!==transport.profile||state.scope!==transport.scope)fail("identity");
+  if(state.pending){
+   if(state.scope!=="lab")fail("authorization");
+   if(!state.pending.inFlight)state=await cache.claim({operationId:state.pending.id,expectedGeneration:state.generation});
+   const p=state.pending,ack=await transport.push(p);
+   if(ack?.operationId!==p.id||ack.revision!==p.parent+1||ack.sha256!==p.digest)fail("integrity");
+   // An edit may have queued a newer cumulative draft during upload.
+   // A concurrent tab may also have acknowledged it already.
+   state=await cache.load();
+   if(!samePending(state.pending,p)){
+    if(state.revision===ack.revision&&state.digest===ack.sha256)return {status:state.pending?"pending":"synced",revision:state.revision};
+    fail("local_changed");
+   }
+   state=await cache.acknowledge({...ack,expectedGeneration:state.generation});
+   return {status:state.pending?"pending":"synced",revision:state.revision};
+  }
+  const remote=await transport.pull();
+  if(remote===null){if(state.revision!==0)fail("conflict");return {status:"empty",revision:0}}
+  if(remote.revision<state.revision||remote.revision===state.revision&&remote.sha256!==state.digest)fail("conflict");
+  state=await cache.acceptRemote({...remote,expectedGeneration:state.generation});
+  return {status:"synced",revision:state.revision};
+ }catch(e){
+  // No cache reset, force write, conflict auto-merge or acknowledgement on failure.
+  return {status:e instanceof SyncError?e.code:"local_error"};
+ }
+}

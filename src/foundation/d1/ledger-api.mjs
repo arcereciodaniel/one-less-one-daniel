@@ -32,6 +32,9 @@ export function createLedgerApi({origin,authenticate,enableLabWrites=false}={}){
    const actor=await authenticate(request,env);
    if(!actor)return json(401,{error:"authentication_required"});
    if(!["daniel","glory"].includes(actor.profile)||!Array.isArray(actor.scopes)||!actor.scopes.includes(scope))return json(403,{error:"forbidden"});
+   const expectedProfile=request.headers.get("x-olo-expected-profile");
+   if(expectedProfile!==null&&expectedProfile!==actor.profile)return json(403,{error:"profile_changed"});
+   const identityHeaders={"X-OLO-Profile":actor.profile,"X-OLO-Scope":scope};
    if(method==="PUT"){
     if(scope!=="lab"||enableLabWrites!==true)return json(403,{error:"writes_disabled"});
     if((request.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json(415,{error:"unsupported_media_type"});
@@ -39,11 +42,11 @@ export function createLedgerApi({origin,authenticate,enableLabWrites=false}={}){
     if(revision===null||!/^(0|[1-9]\d*)$/.test(revision)||!Number.isSafeInteger(Number(revision))||Number(revision)>=Number.MAX_SAFE_INTEGER||!operationId||!/^[a-zA-Z0-9_-]{16,80}$/.test(operationId))return json(400,{error:"invalid_commit_headers"});
     const bytes=await body(request),store=await bindLedger(env,actor.profile,scope);
     const result=await store.commit({bytes,parent:Number(revision),operationId});
-    return json(result.replayed?200:201,result);
+    return json(result.replayed?200:201,{...result,operationId},identityHeaders);
    }
    const store=await bindLedger(env,actor.profile,scope),result=await store.read();
    if(!result)return json(404,{error:"ledger_empty"});
-   return new Response(result.bytes,{status:200,headers:{...headers,"X-OLO-Revision":String(result.revision),"X-OLO-SHA256":result.digest}});
+   return new Response(result.bytes,{status:200,headers:{...headers,...identityHeaders,"X-OLO-Revision":String(result.revision),"X-OLO-SHA256":result.digest}});
   }catch(e){return e instanceof ApiError?json(e.status,{error:e.code}):json(503,{error:"service_unavailable"})}
  };
 }

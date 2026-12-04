@@ -33,6 +33,7 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
   ensure(obj(s)&&s.profile===profile&&s.scope===scope&&s.format===1&&validRevision(s.revision)&&validRevision(s.generation),"Local cache identity or structure mismatch");
   ensure(s.revision===0?s.confirmed===null&&s.digest===null:typeof s.confirmed==="string"&&/^[a-f0-9]{64}$/.test(s.digest),"Invalid confirmed snapshot");
   ensure(s.pending===null||obj(s.pending)&&validId(s.pending.id)&&s.pending.parent===s.revision&&typeof s.pending.raw==="string"&&/^[a-f0-9]{64}$/.test(s.pending.digest)&&typeof s.pending.inFlight==="boolean","Invalid pending snapshot");
+  ensure(s.queued==null||obj(s.queued)&&s.pending?.inFlight===true&&validId(s.queued.id)&&s.queued.id!==s.pending.id&&typeof s.queued.raw==="string"&&/^[a-f0-9]{64}$/.test(s.queued.digest),"Invalid queued draft");
   return s;
  }
  const initial=()=>({profile,scope,format:1,revision:0,generation:0,confirmed:null,digest:null,pending:null});
@@ -55,6 +56,7 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
   const s=await transact("readonly",x=>x);
   if(s.confirmed!==null){validRaw(s.confirmed);ensure(await digest(s.confirmed)===s.digest,"Confirmed cache integrity failure")}
   if(s.pending){validRaw(s.pending.raw);ensure(await digest(s.pending.raw)===s.pending.digest,"Pending cache integrity failure")}
+  if(s.queued){validRaw(s.queued.raw);ensure(await digest(s.queued.raw)===s.queued.digest,"Queued cache integrity failure")}
   return s;
  }
  const next=s=>{ensure(s.generation<Number.MAX_SAFE_INTEGER,"Generation exhausted");return s.generation+1};
@@ -82,6 +84,18 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
    return {...s,pending:{id:operationId,parent:s.revision,raw,digest:sha,inFlight:false},generation:next(s)};
   });
  }
+ // A cumulative draft can be edited while the earlier upload is immutable.
+ // Caller must base edits on queued.raw (or pending.raw when no queued draft).
+ async function stageNext({raw,operationId,expectedGeneration}){
+  validRaw(raw);ensure(validId(operationId),"Invalid operation ID");const sha=await digest(raw);
+  return transact("readwrite",s=>{
+   expected(s,expectedGeneration);
+   ensure(s.pending?.inFlight===true,"No in-flight upload");
+   ensure(operationId!==s.pending.id,"Operation ID already in flight");
+   if(s.queued?.id===operationId){ensure(s.queued.raw===raw,"Operation ID already used for different data");return undefined}
+   return {...s,queued:{id:operationId,raw,digest:sha},generation:next(s)};
+  });
+ }
  async function claim({operationId,expectedGeneration}){
   return transact("readwrite",s=>{
    expected(s,expectedGeneration);ensure(s.pending?.id===operationId,"Pending operation not found");
@@ -97,8 +111,8 @@ export async function openLocalLedger({profile,scope,indexedDB=globalThis.indexe
   return transact("readwrite",s=>{
    expected(s,expectedGeneration);
    ensure(s.pending?.id===operationId&&s.pending.inFlight&&s.pending.digest===sha256&&s.pending.raw===p.raw,"Pending operation changed");
-   return {...s,confirmed:p.raw,digest:p.digest,revision,pending:null,generation:next(s)};
+   return {...s,confirmed:p.raw,digest:p.digest,revision,pending:s.queued?{...s.queued,parent:revision,inFlight:false}:null,queued:null,generation:next(s)};
   });
  }
- return Object.freeze({load,acceptRemote,stage,claim,acknowledge,close});
+ return Object.freeze({load,acceptRemote,stage,stageNext,claim,acknowledge,close});
 }
