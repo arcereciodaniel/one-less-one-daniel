@@ -23,7 +23,7 @@ function database(t,profile,scope){
  const wrap=(sql,a=[])=>({bind(...b){return wrap(sql,b)},async first(){return d.prepare(sql).get(...cv(a))??null},async all(){return {success:true,results:d.prepare(sql).all(...cv(a))}},exec(){d.prepare(sql).run(...cv(a));return {success:true}},async run(){return this.exec()}});
  return {d,db:{prepare:wrap,async batch(list){d.exec("BEGIN");try{const results=list.map(x=>x.exec());d.exec("COMMIT");return results}catch(e){d.exec("ROLLBACK");throw e}}}};
 }
-async function setup(t){
+async function setup(t,options={}){
  const a=database(t,"auth"),d=database(t,"daniel","lab"),g=database(t,"glory","lab"),p=database(t,"daniel","production");
  const env={OLO_RUNTIME_MODE:"lab-only",OLO_ENABLE_LAB_WRITES:"explicitly-enabled",OLO_AUTH_LAB:a.db,OLO_DANIEL_LAB:d.db,OLO_GLORY_LAB:g.db};
  const {publicKey,privateKey}=await kp,key={...await crypto.subtle.exportKey("jwk",publicKey),kid:"test",alg:"RS256",use:"sig"};
@@ -36,7 +36,7 @@ async function setup(t){
    const sig=await crypto.subtle.sign("RSASSA-PKCS1-v1_5",privateKey,Buffer.from(h+"."+p));return Response.json({id_token:h+"."+p+"."+b64(sig)});
   }throw Error("Unexpected endpoint");
  }
- const opts={origin,productionOrigin,env,clientId,clientSecret:"synthetic-secret",subjects,clock:()=>now,fetcher},runtime=await createLabRuntime(opts);
+ const opts={origin,productionOrigin,env,clientId,clientSecret:"synthetic-secret",subjects,clock:()=>now,fetcher,...options},runtime=await createLabRuntime(opts);
  const call=(route,method="GET",cookie="",extra={},body)=>runtime.fetch(new Request(origin+route,{method,headers:{origin,cookie,...extra},body}));
  async function login(profile){
   subject=subjects[profile]||"not-authorized";
@@ -289,4 +289,12 @@ test("Foundation integrated synthetic host: exact package, security headers, str
  await assert.rejects(createSyntheticLabHost({...options,expectedDigest:"0".repeat(64)}),/digest mismatch/);
  await assert.rejects(createSyntheticLabHost({...options,assets:{...assets,get:url=>{const a=assets.get(url);return a&&url===origin+"/"?{...a,body:a.body+"changed"}:a}}}),/bytes mismatch/);
  await assert.rejects(createSyntheticLabHost({...options,origin:"https://example.com"}),/Synthetic HTTPS/);
+});
+
+test("V20: Daniel-only Lab refuses unregistered Glory login and cross-profile ledger access",async t=>{
+ const x=await setup(t,{subjects:{daniel:subjects.daniel},allowDanielOnly:true});
+ const bad=await x.login("glory");assert.equal(bad.response.status,403);assert.equal(bad.cookie,undefined);
+ const good=await x.login("daniel");assert.equal(good.response.status,303);assert(good.cookie);
+ assert.equal((await x.call("/api/v1/lab/ledger","GET",good.cookie,{"X-OLO-Expected-Profile":"glory"})).status,403);
+ assert.equal(count(x.g),0);assert.equal(count(x.p),0);
 });

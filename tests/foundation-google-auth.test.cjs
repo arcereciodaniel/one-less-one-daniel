@@ -69,3 +69,18 @@ test("Google auth: configuration rejects shared subjects and missing secret; dup
  const x=await setup(t),s=await x.start(),r=await x.callback(s),c=r.headers.getSetCookie().find(v=>v.startsWith("__Host-olo_session=")).split(";")[0];
  assert.equal((await x.call("/auth/session","GET",c+"; "+c)).status,401);
 });
+
+test("V20: explicit Daniel-only configuration denies Glory and unknown subjects, including old sessions",async t=>{
+ const only={daniel:subjects.daniel};
+ await assert.rejects(setup(t,{subjects:only}),/configuration/);
+ for(const glory of ["",null," ",subjects.daniel])await assert.rejects(setup(t,{subjects:{...only,glory},allowDanielOnly:true}),/configuration/);
+ const x=await setup(t,{subjects:only,allowDanielOnly:true});
+ const s=await x.start(),r=await x.callback(s);
+ assert.equal(r.status,303);
+ const cookie=r.headers.getSetCookie().find(c=>c.startsWith("__Host-olo_session=")).split(";")[0];
+ assert.deepEqual(await (await x.call("/auth/session","GET",cookie)).json(),{profile:"daniel"});
+ for(const sub of [subjects.glory,"foreign"]){const q=await x.start();x.claims({sub});assert.equal((await x.callback(q)).status,403)}
+ assert.equal(x.d.prepare("SELECT count(*) n FROM olo_session").get().n,1);
+ x.d.prepare("UPDATE olo_session SET profile='glory', subject=?").run(subjects.glory);
+ assert.equal((await x.call("/auth/session","GET",cookie)).status,401);
+});

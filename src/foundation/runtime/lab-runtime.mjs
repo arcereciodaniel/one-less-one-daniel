@@ -7,7 +7,7 @@ const headers={"Cache-Control":"no-store, private","Content-Type":"application/j
 const reply=(status,error)=>new Response(JSON.stringify({error}),{status,headers});
 const authRoutes=new Set(["/auth/google/start","/auth/google/callback","/auth/session","/auth/logout"]);
 const check=(ok)=>{if(!ok)throw Error("Lab configuration not verified")};
-export async function createLabRuntime({origin,productionOrigin,env,clientId,clientSecret,subjects,fetcher=fetch,clock}={}){
+export async function createLabRuntime({origin,productionOrigin,env,clientId,clientSecret,subjects,allowDanielOnly=false,fetcher=fetch,clock}={}){
  const u=new URL(origin),p=new URL(productionOrigin);
  check(u.protocol==="https:"&&p.protocol==="https:"&&u.origin===origin&&p.origin===productionOrigin&&u.origin!==p.origin&&u.hostname!==p.hostname);
  check(env?.OLO_RUNTIME_MODE==="lab-only"&&env.OLO_ENABLE_LAB_WRITES==="explicitly-enabled");
@@ -25,7 +25,7 @@ export async function createLabRuntime({origin,productionOrigin,env,clientId,cli
   }
  }
  await preflight();
- const auth=createGoogleAuth({origin,clientId,clientSecret,subjects,store:authStore(authDb),fetcher,...(clock?{clock}:{})});
+ const auth=createGoogleAuth({origin,clientId,clientSecret,subjects,allowDanielOnly,store:authStore(authDb),fetcher,...(clock?{clock}:{})});
  const api=createLedgerApi({origin,enableLabWrites:true,authenticate:async request=>{
   const binding=request.headers.get("x-olo-session-binding");
   const actor=await auth.authenticate(request,{strict:binding!==null});

@@ -42,10 +42,13 @@ export async function verifyGoogleToken({jwt,clientId,nonce,now,fetcher=fetch}){
 }
 // Allowlist uses stable Google subject IDs, not mutable email addresses.
 // Configuration must be provisioned privately by administrator, never from client.
-export function createGoogleAuth({origin,clientId,clientSecret,subjects,store,fetcher=fetch,clock=()=>Math.floor(Date.now()/1000)}={}){
+export function createGoogleAuth({origin,clientId,clientSecret,subjects,allowDanielOnly=false,store,fetcher=fetch,clock=()=>Math.floor(Date.now()/1000)}={}){
  let u;try{u=new URL(origin)}catch{throw Error("Invalid auth configuration")}
- if(u.protocol!=="https:"||u.origin!==origin||typeof clientId!=="string"||!clientId.endsWith(".apps.googleusercontent.com")||typeof clientSecret!=="string"||!clientSecret||!subjects||!["daniel","glory"].every(p=>typeof subjects[p]==="string"&&subjects[p].length>0&&subjects[p].length<=255)||subjects.daniel===subjects.glory||!["challenge","consume","createSession","session","revoke"].every(k=>typeof store?.[k]==="function"))throw Error("Invalid auth configuration");
- const allowed=new Map([[subjects.daniel,"daniel"],[subjects.glory,"glory"]]),callback=origin+"/auth/google/callback";
+ const validSubject=s=>typeof s==="string"&&s.trim()===s&&s.length>0&&s.length<=255;
+ const validSubjects=subjects&&validSubject(subjects.daniel)&&(validSubject(subjects.glory)?subjects.daniel!==subjects.glory:allowDanielOnly===true&&subjects.glory===undefined);
+ if(u.protocol!=="https:"||u.origin!==origin||typeof clientId!=="string"||!clientId.endsWith(".apps.googleusercontent.com")||typeof clientSecret!=="string"||!clientSecret||!validSubjects||!["challenge","consume","createSession","session","revoke"].every(k=>typeof store?.[k]==="function"))throw Error("Invalid auth configuration");
+ const allowed=new Map([[subjects.daniel,"daniel"]]),callback=origin+"/auth/google/callback";
+ if(validSubject(subjects.glory))allowed.set(subjects.glory,"glory");
  async function authenticate(request,{strict=false}={}){
   try{
    if(new URL(request.url).origin!==origin)return null;
