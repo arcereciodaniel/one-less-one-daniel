@@ -518,6 +518,17 @@ test("V20 authenticated visual preview navigation and responsive layout without 
    assert(await page.getByText(/Datos ficticios/).isVisible());
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
   }
-  await page.getByRole("button",{name:"Cambiar tema"}).click();assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");await context.close();
+  async function assertUtilityContrast(){
+   for(const name of ["Cambiar tema","Cerrar sesión"]){
+    const button=page.getByRole("button",{name,exact:true});assert(await button.isVisible());
+    const ratio=await button.evaluate(el=>{
+     const s=getComputedStyle(el),rgb=v=>(v.match(/[\d.]+/g)||[]).map(Number),l=v=>{const c=rgb(v).slice(0,3).map(n=>{n/=255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4});return .2126*c[0]+.7152*c[1]+.0722*c[2]};
+     const fg=l(s.color),bg=l(s.backgroundColor);return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);
+    });assert(ratio>=4.5,name+" contrast "+ratio);
+   }
+  }
+  await assertUtilityContrast();
+  await page.getByRole("button",{name:"Cambiar tema"}).click();assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+  await assertUtilityContrast();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));await context.close();
  }
 });
