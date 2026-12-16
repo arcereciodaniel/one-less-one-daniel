@@ -175,19 +175,674 @@ function createRealLabAuthOnly({fetcher=fetch,clock}={}){
 }
 const previewAuth=createRealLabAuthOnly();
 
+const engine=(()=>{
+
+// F3.3: extracted V12.1.3 calculations. No browser, storage or network.
+// Historical semantics intentionally preserved; correctness audit is F3.4.
+function createFinancialEngine({ledger,asOf}={}){
+ if(!ledger||typeof ledger!=="object"||!["periods","movements","debts","reserves"].every(k=>Array.isArray(ledger[k]))||!ledger.settings||typeof asOf!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(asOf))throw Error("Explicit normalized ledger and date required");
+ const date=new Date(asOf+"T00:00:00Z");if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==asOf)throw Error("Invalid calculation date");
+ const data=structuredClone(ledger);
+ // All indices belong to this immutable calculation snapshot, never a global cache.
+ const paymentById=new Map(),paymentByName=new Map(),financedById=new Map(),reserveById=new Map();
+ const append=(map,k,v)=>{let group=map.get(k);if(!group)map.set(k,group=[]);group.push(v)};
+ for(const [index,m] of data.movements.entries()){
+  if(m.type==="Pago deuda")append(m.debtId?paymentById:paymentByName,m.debtId||m.debt,{index,m});
+  if(oneIsFinancedCardExpense(m))append(financedById,m.financedDebtId,m);
+ }
+ for(const t of data.reserveMovements||[])append(reserveById,t.reserveId,t);
+ // Stable merge preserves the original floating-point summation order.
+ function linkedPayments(d){
+  const a=paymentById.get(d.id)||[],b=paymentByName.get(d.name)||[],result=[];
+  let i=0,j=0;while(i<a.length||j<b.length){if(j===b.length||i<a.length&&a[i].index<b[j].index)result.push(a[i++].m);else result.push(b[j++].m)}
+  return result;
+ }
+ let projectedRows=null,rateSnapshot=null;
+ function todayIso(){return asOf}
+function deriveBudgetMeta(p){
+  if(p.budgetMonth&&p.fortnight)return {budgetMonth:p.budgetMonth,fortnight:Number(p.fortnight)};
+  const d=new Date((p.date||"")+"T00:00:00Z");
+  if(Number.isNaN(d.getTime()))return {budgetMonth:"",fortnight:1};
+  const day=d.getUTCDate();
+  if(day>=25){
+    const next=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1));
+    return {budgetMonth:next.toISOString().slice(0,7),fortnight:1};
+  }
+  if(day<=5)return {budgetMonth:d.toISOString().slice(0,7),fortnight:1};
+  return {budgetMonth:d.toISOString().slice(0,7),fortnight:2};
+}
+function budgetQuarterFromMonth(month){
+  if(!month)return "";
+  const [year,m]=month.split("-").map(Number);
+  return `${year}-T${Math.floor((m-1)/3)+1}`;
+}
+function num(v){return Number(v)||0}
+function normalizeCurrency(v){return String(v||"").toUpperCase()==="USD"?"USD":"CRC"}
+function currentRates(){
+  if(rateSnapshot)return rateSnapshot;
+  const fallback=num(data?.settings?.fx)||460,buy=num(data?.settings?.fxBuy)||fallback,sell=num(data?.settings?.fxSell)||buy;
+  return rateSnapshot=Object.freeze({buy,sell,ref:(buy+sell)/2,date:data?.settings?.fxDate||""});
+}
+function ratesFromRecord(rec){
+  const current=currentRates(),buy=num(rec?.fxBuy)||current.buy,sell=num(rec?.fxSell)||current.sell,ref=num(rec?.fxRef)||((buy+sell)/2);
+  return {buy,sell,ref,date:rec?.fxDate||current.date};
+}
+function rateByIntent(intent,rates=currentRates()){
+  if(intent==="receive")return rates.buy;
+  if(intent==="pay")return rates.sell;
+  return rates.ref;
+}
+function toCRC(amount,currency="CRC",intent="neutral",rates=currentRates()){
+  return normalizeCurrency(currency)==="USD"?num(amount)*rateByIntent(intent,rates):num(amount);
+}
+function fromCRC(amountCRC,currency=data?.settings?.displayCurrency||"CRC",rates=currentRates()){
+  return normalizeCurrency(currency)==="USD"?(rates.ref?num(amountCRC)/rates.ref:0):num(amountCRC);
+}
+function recordToCRC(rec,intent="neutral"){return toCRC(rec?.amount,rec?.currency||"CRC",intent,ratesFromRecord(rec))}
+function currentToCRC(amount,currency,intent="neutral"){return toCRC(amount,currency,intent,currentRates())}
+function periodKey(p){return p.key||`${p.quarter}-${p.n}`}
+function periodForDateIn(periods,date){
+  const candidates=[...periods].sort((a,b)=>a.date.localeCompare(b.date));let chosen=null;
+  for(const p of candidates){if(p.date<=date)chosen=p;else break}
+  return chosen;
+}
+function periodForDate(date){return periodForDateIn(data.periods,date)}
+function periodByKey(key){return data.periods.find(p=>periodKey(p)===key)}
+function budgetQuarter(p){return budgetQuarterFromMonth(p.budgetMonth||deriveBudgetMeta(p).budgetMonth)}
+function periodOpeningCRC(p){return p.opening!==null&&p.opening!==undefined?currentToCRC(p.opening,p.openingCurrency||"CRC","receive"):null}
+function categoryById(cid){return (data.categories||[]).find(c=>c.id===cid)||null}
+function categoryNameById(cid,fallback=""){return categoryById(cid)?.name||fallback||"Sin categoría"}
+function categoryIsActive(c){return c?.active!==false}
+function sortedCategories(rows){return [...rows].sort((a,b)=>num(a.sort)-num(b.sort)||String(a.name).localeCompare(String(b.name),"es"))}
+function budgetCategories(types,p=null){return sortedCategories((data.categories||[]).filter(c=>{
+  if(!(Array.isArray(types)?types:[types]).includes(c.type)||c.budgetable===false)return false;
+  return categoryIsActive(c)||(p&&num(p.categoryBudgets?.[c.id])!==0);
+}))}
+function movementCategoryName(m){return categoryNameById(m.categoryId,m.category)}
+function movementMatchesCategory(m,c){
+  if(Array.isArray(m.splits)&&m.splits.length)return m.splits.some(x=>x.categoryId===c.id);
+  return m.categoryId?m.categoryId===c.id:movementCategoryName(m)===c.name;
+}
+function movementCategoryAmountCRC(m,c){
+  if(!Array.isArray(m.splits)||!m.splits.length)return movementMatchesCategory(m,c)?movementAmountCRC(m):0;
+  if(!(num(m.amount)>0))return 0;
+  const part=m.splits.filter(x=>x.categoryId===c.id).reduce((sum,x)=>sum+num(x.amount),0);
+  return movementAmountCRC(m)*part/num(m.amount);
+}
+function periodCategoryBudgetCRC(p,cid,intent="pay"){return currentToCRC(p?.categoryBudgets?.[cid],p?.categoryBudgetCurrencies?.[cid]||"CRC",intent)}
+function periodIncomeTotalCRC(p){return budgetCategories("Ingreso",p).reduce((s,c)=>s+periodCategoryBudgetCRC(p,c.id,"receive"),0)}
+function periodExpenseTotalCRC(p){return budgetCategories(["Gasto","Pago deuda"],p).reduce((s,c)=>s+periodCategoryBudgetCRC(p,c.id,"pay"),0)}
+function oneIsLinkedCobroMovement(m){return !!(m?.receivableChargeId&&m?.receivablePaymentId)}
+function oneIsCobroReimbursement(m){return oneIsLinkedCobroMovement(m)&&m.cashFlowKind==="cobro_reembolso"}
+function allProjectedRows(){
+  if(projectedRows!==null)return projectedRows;
+  const periods=[...data.periods].sort((a,b)=>a.date.localeCompare(b.date)||Number(a.fortnight)-Number(b.fortnight));
+  let prior=null;
+  return projectedRows=periods.map(p=>{
+    const explicitOpening=periodOpeningCRC(p),opening=explicitOpening!==null?explicitOpening:(prior??0);
+    const incomeCRC=periodIncomeTotalCRC(p),otherIncomeCRC=0;
+    const expenses=periodExpenseTotalCRC(p);
+    const available=opening+incomeCRC;
+    const ending=available-expenses;prior=ending;
+    return {...p,planningQuarter:budgetQuarter(p),openingCalc:opening,incomeCRC,otherIncomeCRC,expenses,available,ending,projectionSource:"Plan original"};
+  });
+}
+function movementAmountCRC(m){
+  const intent=m.type==="Ingreso"||oneIsCobroReimbursement(m)?"receive":(m.type==="Gasto"||m.type==="Pago deuda")?"pay":"neutral";
+  return recordToCRC(m,intent);
+}
+function oneIsFinancedCardExpense(m){return m?.type==="Gasto"&&!!m.financedDebtId}
+function signedMovement(m){
+  if(m.type==="Ingreso"||oneIsCobroReimbursement(m))return movementAmountCRC(m);
+  if(oneIsFinancedCardExpense(m))return 0; // El gasto es real, pero no salió efectivo.
+  if(m.type==="Gasto"||m.type==="Pago deuda")return -movementAmountCRC(m);
+  return 0;
+}
+function reserveTxnCurrentValueCRC(t){return currentToCRC(t.amount,t.currency||"CRC","receive")}
+function reserveTxnHistoricalCRC(t,intent){return recordToCRC(t,intent)}
+function reserveTxnDelta(t){
+  if(t.type==="Aporte"||t.type==="Rendimiento"||t.type==="Ajuste")return reserveTxnCurrentValueCRC(t);
+  if(t.type==="Retiro a operación"||t.type==="Uso objetivo")return -reserveTxnCurrentValueCRC(t);
+  return 0;
+}
+function reserveOperatingDelta(t){
+  if(t.type==="Aporte")return -reserveTxnHistoricalCRC(t,"pay");
+  if(t.type==="Retiro a operación")return reserveTxnHistoricalCRC(t,"receive");
+  return 0;
+}
+function reserveTargetCRC(r){return currentToCRC(r.target,r.targetCurrency||"CRC","pay")}
+function reserveBalanceAt(r,asOfDate=todayIso()){
+  let balance=r.openingDate<=asOfDate?currentToCRC(r.openingAmount,r.openingCurrency||"CRC","receive"):0;
+  balance+=(reserveById.get(r.id)||[]).filter(t=>t.date<=asOfDate).reduce((sum,t)=>sum+reserveTxnDelta(t),0);
+  return Math.max(0,balance);
+}
+function reserveTotals(asOfDate=todayIso()){
+  const protectedTotal=data.reserves.filter(r=>r.type==="protected").reduce((s,r)=>s+reserveBalanceAt(r,asOfDate),0);
+  const goalTotal=data.reserves.filter(r=>r.type==="goal").reduce((s,r)=>s+reserveBalanceAt(r,asOfDate),0);
+  return {protectedTotal,goalTotal,total:protectedTotal+goalTotal};
+}
+function reconciliationAmountCRC(r){return recordToCRC(r,"receive")}
+function eventAfterReconciliation(createdAt,date,rec){
+  if(date>rec.date)return true;
+  // Sin marca de tiempo de conciliación no se puede demostrar que una transferencia
+  // del mismo día haya ocurrido después: se evita sumarla dos veces.
+  return date===rec.date&&!!rec.createdAt&&!!createdAt&&String(createdAt)>String(rec.createdAt);
+}
+function movementAfterReconciliation(m,rec){
+  if(m.date>rec.date)return true;
+  if(m.date!==rec.date)return false;
+  if(rec.afterSeq!==undefined&&rec.afterSeq!==null&&Number.isFinite(Number(rec.afterSeq)))
+    return num(m.seq)>Number(rec.afterSeq);
+  // Respaldos previos sin afterSeq: usar marcas de creación sólo si existen ambas.
+  return !!rec.createdAt&&!!m.createdAt&&String(m.createdAt)>String(rec.createdAt);
+}
+function latestReconciliation(asOfDate=todayIso()){
+  return [...(data.reconciliations||[])]
+    .filter(r=>r.date<=asOfDate)
+    .sort((a,b)=>a.date.localeCompare(b.date)||String(a.createdAt).localeCompare(String(b.createdAt)))
+    .at(-1)||null;
+}
+function actualBalanceAt(asOfDate){
+  const baseRows=allProjectedRows();
+  if(!baseRows.length)return 0;
+  const rec=latestReconciliation(asOfDate);
+  if(rec){
+    const movementDelta=data.movements
+      .filter(m=>m.date<=asOfDate&&movementAfterReconciliation(m,rec))
+      .reduce((s,m)=>s+signedMovement(m),0);
+    const reserveDelta=(data.reserveMovements||[])
+      .filter(t=>t.date<=asOfDate&&eventAfterReconciliation(t.createdAt,t.date,rec))
+      .reduce((s,t)=>s+reserveOperatingDelta(t),0);
+    return reconciliationAmountCRC(rec)+movementDelta+reserveDelta;
+  }
+  const firstDate=baseRows[0].date;
+  const base=num(baseRows[0].openingCalc);
+  const movementDelta=data.movements.filter(m=>m.date>=firstDate&&m.date<=asOfDate).reduce((s,m)=>s+signedMovement(m),0);
+  const reserveDelta=(data.reserveMovements||[]).filter(t=>t.date>=firstDate&&t.date<=asOfDate).reduce((s,t)=>s+reserveOperatingDelta(t),0);
+  return base+movementDelta+reserveDelta;
+}
+function debtLinkedPayments(d){
+  return linkedPayments(d);
+}
+function debtPayments(d){
+  return debtLinkedPayments(d).reduce((s,m)=>s+movementAmountCRC(m),0);
+}
+function debtPaymentsSinceAdjustment(d,a){
+  // Un pago anterior a la fecha del saldo real ya está absorbido por la
+  // conciliación, incluso si fue registrado tardíamente en Movimientos.
+  const linked=debtLinkedPayments(d).filter(m=>String(m.date||"")>=String(a.date||""));
+  // También ignorar las modificaciones de pagos ya existentes al conciliar.
+  if(a.afterSeq!==undefined&&a.afterSeq!==null&&Number.isFinite(Number(a.afterSeq))){
+    return linked.filter(m=>num(m.seq)>num(a.afterSeq)).reduce((sum,m)=>sum+movementAmountCRC(m),0);
+  }
+  // Compatibilidad con conciliaciones previas sin afterSeq.
+  if(a.createdAt){
+    return linked.filter(m=>String(m.createdAt||"")>String(a.createdAt))
+      .reduce((sum,m)=>sum+movementAmountCRC(m),0);
+  }
+  return Math.max(0,debtPayments(d)-num(a.paidAtAdjustment));
+}
+function debtPrincipalPaymentCRC(m){
+ if(m?.type!=="Pago deuda")return 0;
+ const original=Number(m.principalAmount);
+ const hasVerified=m.principalAmount!==undefined&&m.principalAmount!==null&&m.principalAmount!==""&&
+   Number.isFinite(original)&&original>=0&&original<=num(m.amount);
+ return hasVerified?recordToCRC({...m,amount:original},"pay"):movementAmountCRC(m);
+}
+function debtPrincipalPayments(d){return debtLinkedPayments(d).reduce((s,m)=>s+debtPrincipalPaymentCRC(m),0)}
+function debtPrincipalPaymentsSinceAdjustment(d,a){
+ const linked=debtLinkedPayments(d).filter(m=>String(m.date||"")>=String(a.date||""));
+ if(a.afterSeq!==undefined&&a.afterSeq!==null&&Number.isFinite(Number(a.afterSeq)))
+   return linked.filter(m=>num(m.seq)>num(a.afterSeq)).reduce((s,m)=>s+debtPrincipalPaymentCRC(m),0);
+ if(a.createdAt)return linked.filter(m=>String(m.createdAt||"")>String(a.createdAt))
+   .reduce((s,m)=>s+debtPrincipalPaymentCRC(m),0);
+ return Math.max(0,debtPrincipalPayments(d)-num(a.paidAtAdjustment));
+}
+function debtFinancedPurchases(d,a=null){
+ return (financedById.get(d.id)||[]).filter(m=>!a||movementAfterReconciliation(m,a))
+   .reduce((s,m)=>s+movementAmountCRC(m),0);
+}
+function debtPaymentsNeedReconciliation(d){
+ return debtLinkedPayments(d).some(m=>m.principalAmount===undefined||m.principalAmount===null||m.principalAmount==="");
+}
+function debtEquivalent(d){return currentToCRC(d.usd,"USD","pay")+num(d.crc)}
+function debtLatestAdjustment(d){const a=d?.balanceAdjustments;return Array.isArray(a)&&a.length?a[a.length-1]:null}
+function debtOutstanding(d){
+ const a=debtLatestAdjustment(d),opening=a?currentToCRC(num(a.amount),normalizeCurrency(a.currency||"CRC"),"pay"):debtEquivalent(d);
+ const charges=debtFinancedPurchases(d,a),principal=a?debtPrincipalPaymentsSinceAdjustment(d,a):debtPrincipalPayments(d);
+ return Math.max(0,opening+charges-principal);
+}
+function debtProgressPercent(d){
+ const base=debtEquivalent(d);
+ return debtLatestAdjustment(d)||debtFinancedPurchases(d)>0?null:base?
+   Math.max(0,Math.min(100,debtPrincipalPayments(d)/base*100)):0;
+}
+function debtLimitCRC(d){return currentToCRC(d.limit,d.limitCurrency||"USD","pay")}
+function debtMinimumCRC(d){return currentToCRC(d.minimum,d.minimumCurrency||"CRC","pay")}
+function debtUtil(d){const limit=debtLimitCRC(d);return limit?debtOutstanding(d)/limit:0}
+function debtStatus(d){return d?.status==="archived"?"archived":"active"}
+function activeDebts(){return data.debts.filter(d=>debtStatus(d)==="active")}
+function activeDebtTotal(){return activeDebts().reduce((s,d)=>s+debtOutstanding(d),0)}
+function activeDebtMinimumTotal(){return activeDebts().reduce((s,d)=>s+debtMinimumCRC(d),0)}
+function debtNature(d){
+  const type=String(d?.type||"").toLowerCase();
+  if(type.includes("tarjeta"))return "revolving";
+  if(type.includes("préstamo")||type.includes("prestamo")||type.includes("familiar"))return "structured";
+  return "other";
+}
+function activeDebtBreakdown(){
+  return activeDebts().reduce((acc,d)=>{const k=debtNature(d),outstanding=debtOutstanding(d);acc[k]+=outstanding;acc.total+=outstanding;return acc},{structured:0,revolving:0,other:0,total:0});
+}
+ const methods={currentRates,ratesFromRecord,toCRC,fromCRC,recordToCRC,movementAmountCRC,signedMovement,movementCategoryAmountCRC,periodIncomeTotalCRC,periodExpenseTotalCRC,allProjectedRows,actualBalanceAt,latestReconciliation,reserveBalanceAt,reserveTotals,reserveOperatingDelta,reserveTargetCRC,debtPayments,debtPrincipalPayments,debtOutstanding,debtProgressPercent,debtUtil,debtPaymentsNeedReconciliation,activeDebtTotal,activeDebtMinimumTotal,activeDebtBreakdown};
+ return Object.freeze(Object.fromEntries(Object.entries(methods).map(([name,fn])=>[name,(...args)=>structuredClone(fn(...args))])));
+}
+
+return {createFinancialEngine};
+})();
+const audit=(()=>{
+const {createFinancialEngine}=engine;
+// F3.4: evidence-based read-only financial audit. No implicit repair.
+const validDate=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
+const money=v=>(typeof v==="number"||typeof v==="string"&&v.trim()!=="")&&Number.isFinite(Number(v))&&Math.abs(Number(v))<=Number.MAX_SAFE_INTEGER/100;
+const positive=v=>money(v)&&Number(v)>0;
+const currency=v=>v==="CRC"||v==="USD";
+const linkedRefund=m=>!!(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso");
+const movementIntent=m=>m.type==="Ingreso"||linkedRefund(m)?"receive":"pay";
+const stamp=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}T/.test(s)&&Number.isFinite(Date.parse(s));
+const close=(a,b)=>Math.abs(a-b)<0.005;
+const key=p=>p.key||p.quarter+"-"+p.n;
+// Strict conversion for recorded money. A historical quote is evidence, not a
+// license to silently rewrite the original record or use the current quote.
+function recordedCRC(record,intent){
+ if(!record||!money(record.amount)||!currency(record.currency)||!["receive","pay"].includes(intent))return {value:null,reason:"invalid_money"};
+ const amount=Number(record.amount);
+ if(record.currency==="CRC"||amount===0)return {value:amount,source:"original_crc_or_zero"};
+ const field=intent==="receive"?"fxBuy":"fxSell";
+ if(!positive(record[field]))return {value:null,reason:"missing_historical_fx"};
+ if(positive(record.fxBuy)&&positive(record.fxSell)&&Number(record.fxSell)<Number(record.fxBuy))return {value:null,reason:"inconsistent_historical_fx"};
+ if(!validDate(record.fxDate)||!validDate(record.date)||record.fxDate>record.date)return {value:null,reason:"unverified_fx_date"};
+ const value=amount*Number(record[field]);
+ return money(value)?{value,source:"recorded_fx",quoteDate:record.fxDate}:{value:null,reason:"invalid_money"};
+}
+function auditFinancialLedger({ledger,asOf}={}){
+ if(!validDate(asOf)||!ledger||!ledger.settings||!["periods","movements","debts","reserves","categories"].every(k=>Array.isArray(ledger[k])))throw Error("Explicit ledger and audit date required");
+ const data=structuredClone(ledger),findings=[],seen=new Set(),unknown={cash:false,budget:false,debt:false};
+ const issue=(domain,code,collection,id,details={})=>{
+  const k=[domain,code,collection,id].join(":");if(seen.has(k))return;
+  seen.add(k);findings.push({domain,code,collection,id,...details});unknown[domain]=true;
+ };
+ const ref=(r,i)=>typeof r?.id==="string"&&r.id?r.id:"#"+i;
+ const groups={periods:data.periods,movements:data.movements,debts:data.debts,reserves:data.reserves,categories:data.categories,reconciliations:data.reconciliations||[],reserveMovements:data.reserveMovements||[]};
+ for(const [collection,rows] of Object.entries(groups)){
+  if(!Array.isArray(rows)||rows.some(r=>!r||typeof r!=="object"||Array.isArray(r)))throw Error("Invalid record collection: "+collection);
+  const ids=new Set();
+  const domains=collection==="movements"?["cash","budget","debt"]:collection==="periods"?["cash","budget"]:collection==="categories"?["budget"]:collection==="debts"?["debt"]:collection==="reserveMovements"||collection==="reserves"?["cash","budget"]:["cash"];
+  rows.forEach((r,i)=>{
+   const id=collection==="periods"?key(r):r.id;
+   if(typeof id!=="string"||!id||id.includes("undefined")||ids.has(id))for(const domain of domains)issue(domain,"missing_or_duplicate_id",collection,ref(r,i));
+   ids.add(id);
+  });
+ }
+ const index=(rows,field)=>{const result=new Map();for(const row of rows){const k=row?.[field];let group=result.get(k);if(!group)result.set(k,group=[]);group.push(row)}return result};
+ const debtById=index(data.debts,"id"),debtByName=index(data.debts,"name"),reserveById=index(data.reserves,"id");
+ const quoteByDate=index(Array.isArray(data.settings.fxHistory)?data.settings.fxHistory:[],"date");
+ function converted(r,intent,domain,collection,id){
+  const c=recordedCRC(r,intent);
+  if(c.value===null){
+   const quoteDate=validDate(r.fxDate)&&r.fxDate<=r.date?r.fxDate:r.date;
+   const candidates=(quoteByDate.get(quoteDate)||[]).filter(q=>q&&positive(q.buy)&&positive(q.sell)&&Number(q.sell)>=Number(q.buy));
+   const candidate=candidates.length===1?{date:quoteDate,buy:Number(candidates[0].buy),sell:Number(candidates[0].sell)}:null;
+   issue(domain,c.reason,collection,id,{historicalQuoteCandidate:candidate});
+  }
+  return c.value;
+ }
+ const periods=[...data.periods].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+ const periodIds=new Set(periods.map(key)),catIds=new Set(data.categories.map(c=>c.id)),debtIds=new Set(data.debts.map(d=>d.id)),reserveIds=new Set(data.reserves.map(r=>r.id));
+ for(const p of periods){
+  if(!validDate(p.date)){issue("cash","invalid_date","periods",key(p));issue("budget","invalid_date","periods",key(p))}
+  for(const [cid,amount] of Object.entries(p.categoryBudgets||{})){
+   if(!money(amount)||Number(amount)<0||!catIds.has(cid)||!currency(p.categoryBudgetCurrencies?.[cid]||"CRC"))issue("budget","invalid_budget_assignment","periods",key(p)+"/"+cid);
+  }
+ }
+ const recs=groups.reconciliations;
+ for(const [i,r] of recs.entries())if(!validDate(r.date))issue("cash","invalid_date","reconciliations",ref(r,i));
+ const eligible=recs.filter(r=>validDate(r.date)&&r.date<=asOf).sort((a,b)=>a.date.localeCompare(b.date)||String(a.createdAt||"").localeCompare(String(b.createdAt||"")));
+ const rec=eligible.at(-1),first=periods[0];
+ let balance=null;
+ if(rec){
+  balance=converted(rec,"receive","cash","reconciliations",rec.id);
+  if(eligible.filter(r=>r.date===rec.date).length>1&&eligible.filter(r=>r.date===rec.date).some(r=>!stamp(r.createdAt)))issue("cash","ambiguous_reconciliation_order","reconciliations",rec.id);
+ }else if(first&&validDate(first.date)&&first.date<=asOf&&first.opening!==null&&first.opening!==undefined){
+  balance=converted({amount:first.opening,currency:first.openingCurrency||"CRC",date:first.date,fxBuy:first.openingFxBuy,fxSell:first.openingFxSell,fxDate:first.openingFxDate},"receive","cash","periods",key(first));
+ }else issue("cash","opening_not_established","periods",first?key(first):"none");
+ const start=rec?.date||first?.date;
+ function included(r,collection,id,isMovement){
+  if(!validDate(r.date)){issue("cash","invalid_date",collection,id);return false}
+  if(r.date>asOf||!start)return false;
+  if(r.date<start){
+   // A record entered after a reconciliation but backdated before it needs
+   // review; the bank snapshot may already include it. Never double count.
+   if(rec&&stamp(rec.createdAt)&&stamp(r.createdAt)&&Date.parse(r.createdAt)>Date.parse(rec.createdAt))issue("cash","backdated_after_reconciliation",collection,id);
+   return false;
+  }
+  if(!rec||r.date>start)return true;
+  if(isMovement&&rec.afterSeq!==undefined&&rec.afterSeq!==null&&money(rec.afterSeq)&&Number.isSafeInteger(Number(rec.afterSeq))&&Number(rec.afterSeq)>=0&&money(r.seq)&&Number.isSafeInteger(Number(r.seq))&&Number(r.seq)>0)return Number(r.seq)>Number(rec.afterSeq);
+  if(stamp(rec.createdAt)&&stamp(r.createdAt))return Date.parse(r.createdAt)>Date.parse(rec.createdAt);
+  issue("cash","ambiguous_same_day_order",collection,id);return false;
+ }
+ const actualByPeriod=new Map();
+ function addActual(period,cid,value){const k=JSON.stringify([period,cid]);actualByPeriod.set(k,(actualByPeriod.get(k)||0)+value)}
+ for(const [i,m] of data.movements.entries()){
+  const id=ref(m,i),refund=linkedRefund(m),expense=m.type==="Gasto"||m.type==="Pago deuda",cash=included(m,"movements",id,true);
+  if(!validDate(m.date)){issue("budget","invalid_date","movements",id);issue("debt","invalid_date","movements",id);continue}
+  if(m.date>asOf)continue;
+  if(!money(m.amount)||Number(m.amount)<0||!currency(m.currency)){issue("cash","invalid_money","movements",id);issue("budget","invalid_money","movements",id);issue("debt","invalid_money","movements",id);continue}
+  if(!["Ingreso","Gasto","Pago deuda"].includes(m.type)&&!refund){issue("cash","unknown_movement_type","movements",id);issue("budget","unknown_movement_type","movements",id);continue}
+  const financed=m.type==="Gasto"&&!!m.financedDebtId;
+  if(m.financedDebtId&&(!financed||!debtIds.has(m.financedDebtId))){issue("cash","invalid_financing_link","movements",id);issue("debt","invalid_financing_link","movements",id)}
+  if(cash&&!financed){
+   const value=converted(m,movementIntent(m),"cash","movements",id);
+   if(value!==null&&balance!==null)balance+=(m.type==="Ingreso"||refund?1:-1)*value;
+  }
+  if(expense&&!refund){
+   if(!periodIds.has(m.period))issue("budget","unassigned_period","movements",id);
+   const v=converted(m,"pay","budget","movements",id);
+   if(Array.isArray(m.splits)&&m.splits.length){
+    const splits=m.splits,valid=splits.every(s=>s&&catIds.has(s.categoryId)&&money(s.amount)&&Number(s.amount)>=0)&&close(splits.reduce((n,s)=>n+Number(s.amount),0),Number(m.amount));
+    if(!valid)issue("budget","unbalanced_or_invalid_split","movements",id);
+    else if(v!==null&&Number(m.amount)>0&&periodIds.has(m.period))for(const s of splits)addActual(m.period,s.categoryId,v*Number(s.amount)/Number(m.amount));
+   }else if(!catIds.has(m.categoryId))issue("budget","unassigned_category","movements",id);
+   else if(v!==null&&periodIds.has(m.period))addActual(m.period,m.categoryId,v);
+  }
+  if(m.type==="Pago deuda"){
+   const matches=(m.debtId?debtById.get(m.debtId):debtByName.get(m.debt))||[];
+   if(matches.length!==1)issue("debt","ambiguous_debt_link","movements",id);
+   if(!money(m.principalAmount)||Number(m.principalAmount)<0||Number(m.principalAmount)>Number(m.amount))issue("debt","unverified_principal","movements",id);
+   else converted({...m,amount:Number(m.principalAmount)},"pay","debt","movements",id);
+  }
+  if(financed)converted(m,"pay","debt","movements",id);
+ }
+ for(const [i,r] of groups.reserveMovements.entries()){
+  const id=ref(r,i),cash=included(r,"reserveMovements",id,false);
+  if(!validDate(r.date)||r.date>asOf)continue;
+  if(!reserveIds.has(r.reserveId)){issue("cash","orphan_reserve_transfer","reserveMovements",id);issue("budget","orphan_reserve_transfer","reserveMovements",id)}
+  if(!["Aporte","Retiro a operación","Rendimiento","Ajuste","Uso objetivo"].includes(r.type)){issue("cash","unknown_reserve_type","reserveMovements",id);continue}
+  if(!money(r.amount)||Number(r.amount)<0&&r.type!=="Ajuste"||!currency(r.currency)){issue("cash","invalid_money","reserveMovements",id);issue("budget","invalid_money","reserveMovements",id);continue}
+  if(cash&&["Aporte","Retiro a operación"].includes(r.type)){
+   const v=converted(r,r.type==="Aporte"?"pay":"receive","cash","reserveMovements",id);
+   if(v!==null&&balance!==null)balance+=(r.type==="Aporte"?-1:1)*v;
+  }
+  if(r.type==="Aporte"){
+   const reserve=reserveById.get(r.reserveId)?.[0],cid=Object.hasOwn(r,"budgetCategoryId")?r.budgetCategoryId:reserve?.budgetCategoryId;
+   const p=periods.filter(p=>p.date<=r.date).at(-1);
+   if(!Object.hasOwn(r,"budgetCategoryId")&&!reserve?.budgetCategoryId)issue("budget","reserve_category_requires_review","reserveMovements",id);
+   if(cid){const v=converted(r,"pay","budget","reserveMovements",id);if(!catIds.has(cid)||!p)issue("budget","unassigned_reserve_budget","reserveMovements",id);else if(v!==null)addActual(key(p),cid,v)}
+  }
+ }
+ // Debt balances are not verified by an expense snapshot: currency-specific
+ // principal, adjustments and statement reconciliation remain prerequisites.
+ for(const d of data.debts){
+  if(positive(d.usd))issue("debt","foreign_currency_debt_requires_statement","debts",d.id);
+  if(Array.isArray(d.balanceAdjustments)&&d.balanceAdjustments.length)issue("debt","debt_adjustment_requires_statement","debts",d.id);
+ }
+ let legacyBalance=null;
+ try{const value=createFinancialEngine({ledger:data,asOf}).actualBalanceAt(asOf);if(Number.isFinite(value))legacyBalance=value}catch{}
+ if(balance!==null&&!money(balance))issue("cash","invalid_balance","ledger","total");
+ const verifiedBalance=unknown.cash?null:balance;
+ if(verifiedBalance!==null&&legacyBalance!==null&&!close(verifiedBalance,legacyBalance))issue("cash","legacy_balance_difference","ledger","total");
+ return {asOf,findings,operatingBalance:{legacyCRC:legacyBalance,evidenceCRC:verifiedBalance,status:unknown.cash?"review_required":"reconciled_arithmetic_only"},
+ budget:{status:unknown.budget?"review_required":"recorded_expenses_only",actualCRC:unknown.budget?null:[...actualByPeriod].map(([k,amountCRC])=>{const [period,categoryId]=JSON.parse(k);return {period,categoryId,amountCRC}})},
+ debt:{status:unknown.debt?"review_required":"principal_fields_present_not_statement_verified"},financialAuditComplete:false,restoreAllowed:false};
+}
+
+return {auditFinancialLedger,recordedCRC};
+})();
+const calendar=(()=>{
+
+// F5.2.6b: append-only original-cycle periods and explicit future income occurrences.
+const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+const obj=v=>v&&typeof v==="object"&&!Array.isArray(v);
+const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
+const monthOK=s=>typeof s==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(s)&&s>="2000-01"&&s<="2099-12";
+const key=p=>p.key||p.quarter+"-"+p.n;
+const shift=(m,n)=>{const [y,x]=m.split("-").map(Number);return new Date(Date.UTC(y,x-1+n,1)).toISOString().slice(0,7)};
+const day=(m,d)=>{const [y,x]=m.split("-").map(Number);return m+"-"+String(Math.min(d,new Date(Date.UTC(y,x,0)).getUTCDate())).padStart(2,"0")};
+const validPaydays=p=>p&&Number.isInteger(p.first)&&Number.isInteger(p.second)&&p.first>=1&&p.first<=27&&p.second>p.first&&p.second<=31;
+const canonical=(m,f,p)=>f===1?day(shift(m,-1),p.second):day(m,p.first);
+const nextMeta=(p,pay)=>{const m=p.fortnight===1?p.budgetMonth:shift(p.budgetMonth,1),f=p.fortnight===1?2:1;return {budgetMonth:m,fortnight:f,date:canonical(m,f,pay)}};
+function sorted(l){const p=[...l.periods].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+ check(p.length>0&&p.every(x=>dateOK(x.date)&&monthOK(x.budgetMonth)&&[1,2].includes(x.fortnight))&&new Set(p.map(x=>x.date)).size===p.length&&new Set(p.map(key)).size===p.length&&new Set(p.map(x=>x.budgetMonth+"-"+x.fortnight)).size===p.length,"Period calendar requires review");return p}
+function nextPeriod(l,asOf,pay){
+ check(validPaydays(pay),"Paydays require review");
+ const p=sorted(l),last=p.at(-1),next=nextMeta(last,pay);
+ check(last.date===canonical(last.budgetMonth,last.fortnight,pay)&&next.date>last.date&&next.date>asOf&&monthOK(next.budgetMonth),"Only future continuation of the original calendar supported");
+ // A new boundary must not change the attribution of any existing record.
+ for(const k of ["movements","reserveMovements","reconciliations"]){const rows=l[k]??[];check(Array.isArray(rows)&&rows.every(r=>dateOK(r.date)&&r.date<next.date),"Existing record crosses new period boundary")}
+ check(!p.some(x=>key(x)===next.budgetMonth+"-Q"+next.fortnight||x.budgetMonth===next.budgetMonth&&x.fortnight===next.fortnight),"Period already exists");
+ return {...next,key:next.budgetMonth+"-Q"+next.fortnight,quarter:next.budgetMonth.slice(0,4)+"-T"+Math.ceil(Number(next.budgetMonth.slice(5))/3),n:((Number(next.budgetMonth.slice(5))-1)%3)*2+next.fortnight,opening:null,openingCurrency:"CRC",income:0,incomeCurrency:"CRC",otherIncome:0,otherIncomeCurrency:"CRC",budgets:{},budgetCurrencies:{},categoryBudgets:{},categoryBudgetCurrencies:{},categoryBudgetSources:{},categoryBudgetScheduledDates:{},foundationPeriod:true};
+}
+function calendarModel(l,asOf,pay){
+ let next=null,reason=null;try{next=nextPeriod(l,asOf,pay)}catch(e){reason=e.message}
+ const categories=l.categories.filter(c=>c.type==="Ingreso"&&c.active!==false&&c.budgetable!==false&&!c.incomeConfig?.projectAutomatically).map(c=>({id:c.id,name:c.name}));
+ const scheduled=l.periods.flatMap(p=>Object.entries(p.categoryBudgetScheduledDates||{}).filter(([id,dates])=>Array.isArray(dates)&&dates.length).map(([id,dates])=>({period:key(p),categoryId:id,name:l.categories.find(c=>c.id===id)?.name||id,dates:[...dates],amount:p.categoryBudgets?.[id],currency:p.categoryBudgetCurrencies?.[id]||"CRC",source:p.categoryBudgetSources?.[id]||"manual"})));
+ return {next:next&&{key:next.key,date:next.date,budgetMonth:next.budgetMonth,fortnight:next.fortnight},reason,categories,scheduled,paydays:pay};
+}
+function incomePreview(l,c,asOf,pay,planCRC){
+ check(obj(c)&&Object.keys(c).every(k=>["kind","categoryId","amount","currency","start","end","frequency"].includes(k))&&c.kind==="scheduleIncome","Invalid schedule fields");
+ check(validPaydays(pay)&&dateOK(c.start)&&dateOK(c.end)&&c.start>asOf&&c.end>=c.start&&Date.parse(c.end)-Date.parse(c.start)<=366*86400000,"Future schedule limited to one year");
+ check(["once","weekly","biweekly","monthly"].includes(c.frequency)&&typeof c.amount==="number"&&Number.isFinite(c.amount)&&c.amount>0&&planCRC(c.amount,c.currency,"Ingreso")!==null,"Invalid scheduled income or FX");
+ check(c.frequency!=="once"||c.end===c.start,"Single occurrence requires same start and end");
+ const cats=l.categories.filter(x=>x.id===c.categoryId&&x.type==="Ingreso"&&x.active!==false&&x.budgetable!==false&&!x.incomeConfig?.projectAutomatically);
+ check(cats.length===1,"Existing automatic income configuration requires review");
+ const p=sorted(l),last=p.at(-1);check(last.date===canonical(last.budgetMonth,last.fortnight,pay),"Last period calendar requires review");
+ const boundary=nextMeta(last,pay).date;
+ const dates=[];let d=c.start,step=0;
+ while(d<=c.end){
+  dates.push(d);check(dates.length<=54,"Too many scheduled occurrences");step++;
+  if(c.frequency==="once")break;
+  d=c.frequency==="monthly"?day(shift(c.start.slice(0,7),step),Number(c.start.slice(8))):new Date(Date.parse(c.start+"T00:00:00Z")+step*(c.frequency==="weekly"?7:14)*86400000).toISOString().slice(0,10);
+ }
+ const grouped=new Map();
+ for(const d of dates){
+  const target=p.filter(x=>x.date<=d).at(-1);
+  check(target&&target.date>asOf&&d<boundary&&target.date===canonical(target.budgetMonth,target.fortnight,pay),"Occurrence needs an existing future canonical period");
+  const i=p.indexOf(target),end=p[i+1]?.date||boundary;
+  check(end===nextMeta(target,pay).date&&d<end,"Period gap or irregular calendar requires review");
+  for(const k of ["categoryBudgets","categoryBudgetCurrencies","categoryBudgetSources","categoryBudgetScheduledDates"]){
+   check(target[k]===undefined||obj(target[k]),"Invalid budget mapping");
+   check(!Object.hasOwn(target[k]||{},c.categoryId),"Existing assignment or schedule protected");
+  }
+  const id=key(target),row=grouped.get(id)||{period:id,dates:[],amount:0,currency:c.currency};
+  row.dates.push(d);row.amount=Math.round(c.amount*100)*row.dates.length/100;
+  check(planCRC(row.amount,row.currency,"Ingreso")!==null,"Scheduled total exceeds limit");grouped.set(id,row);
+ }
+ return [...grouped.values()];
+}
+function applyIncomeSchedule(l,c,rows){
+ for(const r of rows){const p=l.periods.find(p=>key(p)===r.period),id=c.categoryId;
+  p.categoryBudgets={...p.categoryBudgets,[id]:r.amount};p.categoryBudgetCurrencies={...p.categoryBudgetCurrencies,[id]:r.currency};
+  p.categoryBudgetSources={...p.categoryBudgetSources,[id]:"auto"};p.categoryBudgetScheduledDates={...p.categoryBudgetScheduledDates,[id]:r.dates};
+ }
+}
+
+// Strict read-only financial-month horizon; never stretch the last registered
+// period to cover missing future assignments, and never change the paydays.
+function remainingFinancialHorizon(l,asOf,pay){
+ check(dateOK(asOf)&&validPaydays(pay),"Calendar requires review");
+ const p=sorted(l),current=p.filter(x=>x.date<=asOf).at(-1);
+ check(current&&current.date===canonical(current.budgetMonth,current.fortnight,pay)&&asOf<nextMeta(current,pay).date,"Current financial period unavailable");
+ const selected=p.filter(x=>x.budgetMonth===current.budgetMonth&&x.fortnight>=current.fortnight);
+ check(selected.length===3-current.fortnight,"Remaining financial periods missing");
+ for(const row of selected){
+  check(row.date===canonical(row.budgetMonth,row.fortnight,pay)&&!row.periodKind&&row.endDate==null,"Noncanonical financial period");
+  const i=p.indexOf(row),next=nextMeta(row,pay);
+  check(!p[i+1]||p[i+1].date===next.date,"Calendar gap or irregular boundary");
+ }
+ const boundary=nextMeta(selected.at(-1),pay).date;
+ return {month:current.budgetMonth,horizon:new Date(Date.parse(boundary+"T00:00:00Z")-86400000).toISOString().slice(0,10),periods:selected};
+}
+
+return {remainingFinancialHorizon};
+})();
+const shared=(()=>{
+const {auditFinancialLedger,recordedCRC}=audit;const {remainingFinancialHorizon}=calendar;
+// Shared pure dashboard read model; extracted without changing financial semantics.
+const check=(ok,message)=>{if(!ok)throw Error(message)};
+const obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
+const dateOK=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;
+const budgetKey=p=>p.key||p.quarter+"-"+p.n;
+const monthOK=s=>typeof s==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+const validMoney=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=Number.MAX_SAFE_INTEGER/100&&Math.abs(v*100-Math.round(v*100))<0.00001;
+function explicitDisplayRate(ledger){
+ const {fxBuy,fxSell}=ledger.settings;
+ const positive=v=>(typeof v==="number"||typeof v==="string"&&v.trim()!=="")&&Number.isFinite(Number(v))&&Number(v)>0;
+ if(!positive(fxBuy)||!positive(fxSell)||Number(fxSell)<Number(fxBuy))return null;
+ const rate=Number(fxBuy)/2+Number(fxSell)/2;
+ return Number.isFinite(rate)&&rate>0?rate:null;
+}
+const planAmount=v=>typeof v==="number"||typeof v==="string"&&v.trim()!==""?Number(v):NaN;
+function explicitPlanCRC(ledger,amount,currency,type){
+ if(!validMoney(amount)||!["CRC","USD"].includes(currency))return null;
+ if(currency==="CRC"||amount===0)return amount;
+ const b=Number(ledger.settings.fxBuy),s=Number(ledger.settings.fxSell);
+ if(explicitDisplayRate(ledger)===null)return null;
+ const n=amount*(type==="Ingreso"?b:s);return Number.isFinite(n)&&n<=Number.MAX_SAFE_INTEGER/100?n:null;
+}
+
+function availableReadModel(ledger,audit,asOf,paydays){
+ const unavailable=(reason,extra={})=>({status:"review_required",reason,availableCRC:null,pendingCRC:null,balanceCRC:null,...extra});
+ if(audit.operatingBalance.status==="review_required"||audit.budget.status==="review_required"||!Number.isFinite(audit.operatingBalance.evidenceCRC)||!Array.isArray(audit.budget.actualCRC))return unavailable("financial_evidence");
+ if(Object.keys(ledger).some(k=>/^(v1[5-9]|v[2-9]\d|flexBudgets|livingBudgets)/i.test(k)))return unavailable("later_version_budget");
+ let horizon;try{horizon=remainingFinancialHorizon(ledger,asOf,paydays)}catch{return unavailable("calendar_incomplete")}
+ const meta={month:horizon.month,horizon:horizon.horizon,balanceCRC:audit.operatingBalance.evidenceCRC};
+ const cats=new Map(ledger.categories.map(c=>[c.id,c]));
+ const actual=new Map(audit.budget.actualCRC.map(r=>[JSON.stringify([r.period,r.categoryId]),r.amountCRC]));
+ const selected=new Set(horizon.periods.map(budgetKey));
+ // Historical type mismatches cannot be silently attributed to a different
+ // spending category, and legacy-only budget maps need explicit reconciliation.
+ if(ledger.movements.some(m=>m.date<=asOf&&selected.has(m.period)&&["Gasto","Pago deuda"].includes(m.type)&&(m.splits?.length?m.splits:[m]).some(r=>cats.get(r.categoryId)?.type!==m.type)))return unavailable("category_attribution",meta);
+ let pending=0,hasPlan=false;
+ const rows=[];
+ for(const p of horizon.periods){
+  if(!obj(p.categoryBudgets)||Object.keys(p.budgets||{}).length)return unavailable("legacy_budget_mapping",meta);
+  for(const [cid,v] of Object.entries(p.categoryBudgets)){
+   const c=cats.get(cid);if(!c)return unavailable("category_attribution",meta);
+   if(!["Gasto","Pago deuda"].includes(c.type)||c.budgetable===false)continue;
+   const plan=explicitPlanCRC(ledger,planAmount(v),p.categoryBudgetCurrencies?.[cid]||"CRC",c.type);
+   const spent=actual.get(JSON.stringify([budgetKey(p),cid]))??0;
+   if(plan===null||!Number.isFinite(spent)||spent<0)return unavailable("invalid_assignment",meta);
+   const remainder=Math.max(0,plan-spent);hasPlan||=plan>0;pending+=remainder;
+   rows.push({period:budgetKey(p),categoryId:cid,planCRC:plan,actualCRC:spent,pendingCRC:remainder});
+  }
+ }
+ if(!hasPlan)return unavailable("no_plan",meta);
+ if(!Number.isFinite(pending)||pending>Number.MAX_SAFE_INTEGER/100)return unavailable("invalid_total",meta);
+ return {status:"estimated",...meta,pendingCRC:pending,availableCRC:meta.balanceCRC-pending,rows,includesFutureIncome:false};
+}
+// Filters affect consultation only; the operating balance, available estimate
+// and historical liquidity always refer to the actual as-of date.
+function dashboardSelection(ledger,asOf,query={}){
+ check(obj(query)&&Object.keys(query).every(k=>["level","value"].includes(k)),"Invalid dashboard filter");
+ const level=query.level??"month",todayMonth=asOf.slice(0,7);
+ const periods=ledger.periods.filter(p=>monthOK(p.budgetMonth)&&dateOK(p.date));
+ const months=[...new Set([todayMonth,...periods.map(p=>p.budgetMonth)])].sort();
+ const quarter=m=>m.slice(0,4)+"-T"+Math.ceil(Number(m.slice(5))/3);
+ const quarters=[...new Set(months.map(quarter))].sort();
+ const options={month:months.map(value=>({value,label:value})),quarter:quarters.map(value=>({value,label:value})),period:periods.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(p=>({value:budgetKey(p),label:p.budgetMonth+" · "+p.fortnight+"ª ("+p.date+")"}))};
+ check(Object.hasOwn(options,level),"Invalid dashboard filter level");
+ const value=query.value??(level==="month"?todayMonth:level==="quarter"?quarter(todayMonth):undefined);
+ check(typeof value==="string"&&options[level].some(o=>o.value===value),"Unknown dashboard filter value");
+ const chosen=periods.filter(p=>level==="month"?p.budgetMonth===value:level==="quarter"?quarter(p.budgetMonth)===value:budgetKey(p)===value);
+ const label=options[level].find(o=>o.value===value).label;
+ return {level,value,label,options,periods:chosen};
+}
+function dashboardReadModel(ledger,engine,audit,asOf,paydays,query={}){
+ const month=asOf.slice(0,7),selection=dashboardSelection(ledger,asOf,query),ps=selection.periods,keys=new Set(ps.map(budgetKey));
+ const categories=ledger.categories.filter(c=>["Gasto","Pago deuda"].includes(c.type));
+ const actual=audit.budget.actualCRC;
+ const rows=categories.map(c=>{
+  const parts=ps.map(p=>Object.hasOwn(p.categoryBudgets||{},c.id)?explicitPlanCRC(ledger,planAmount(p.categoryBudgets[c.id]),p.categoryBudgetCurrencies?.[c.id]||"CRC",c.type):0);
+  return {name:c.name,plan:parts.some(v=>v===null)?null:parts.reduce((a,b)=>a+b,0),actual:actual===null||audit.budget.status==="review_required"?null:actual.filter(x=>keys.has(x.period)&&x.categoryId===c.id).reduce((n,x)=>n+x.amountCRC,0)};
+ });
+ // Planned amounts are valued at current rates, never substituted for historical actuals.
+ const monthly=ledger.movements.filter(m=>dateOK(m.date)&&m.date<=asOf&&(selection.level==="period"?keys.has(m.period):selection.level==="month"?m.date.slice(0,7)===selection.value:m.date.slice(0,4)+"-T"+Math.ceil(Number(m.date.slice(5,7))/3)===selection.value));
+ const ordinary=monthly.filter(m=>["Ingreso","Gasto","Pago deuda"].includes(m.type)||(m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso"));
+ let income=0,outflow=0,reimbursements=0,valid=audit.operatingBalance.status!=="review_required";
+ for(const m of ordinary){const refund=m.receivableChargeId&&m.receivablePaymentId&&m.cashFlowKind==="cobro_reembolso",receive=m.type==="Ingreso"||refund;if(m.financedDebtId&&m.type==="Gasto")continue;const r=recordedCRC(m,receive?"receive":"pay");if(r.value===null){valid=false;continue}if(refund)reimbursements+=r.value;else if(receive)income+=r.value;else outflow+=r.value}
+ const known=new Set(ledger.categories.filter(c=>["Ingreso","Gasto","Pago deuda"].includes(c.type)).map(c=>c.id));
+ const complete=ps.every(p=>(p.categoryBudgets===undefined||obj(p.categoryBudgets))&&Object.keys(p.categoryBudgets||{}).every(id=>known.has(id)));
+ const planned=complete&&rows.every(r=>Number.isFinite(r.plan))?rows.reduce((n,r)=>n+r.plan,0):null;
+ const spent=rows.every(r=>Number.isFinite(r.actual))&&audit.budget.status!=="review_required"?rows.reduce((n,r)=>n+r.actual,0):null;
+ // Six monthly observations maximum. Use recorded historical evidence,
+ // not today's exchange rate or a projected closing balance.
+ const first=ledger.periods.map(p=>p.date).filter(dateOK).sort()[0];
+ const liquidity=[];
+ for(let offset=5;offset>=0;offset--){
+  const [year,m]=month.split("-").map(Number),end=new Date(Date.UTC(year,m-offset,0)).toISOString().slice(0,10);
+  const date=offset===0?asOf:end;
+  if(!first||date<first)continue;
+  const historical=offset===0?audit:auditFinancialLedger({ledger,asOf:date});
+  const value=historical.operatingBalance.status==="review_required"?null:historical.operatingBalance.evidenceCRC;
+  liquidity.push({date,label:offset===0?"Hoy":date.slice(0,7),balanceCRC:Number.isFinite(value)?value:null});
+ }
+ const daysInMonth=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).getUTCDate();
+ const currentMonthPeriods=ledger.periods.filter(p=>p.budgetMonth===month),currentKeys=new Set(currentMonthPeriods.map(budgetKey));
+ const currentPlans=currentMonthPeriods.flatMap(p=>Object.entries(p.categoryBudgets||{}).filter(([id])=>categories.some(c=>c.id===id)).map(([id,v])=>explicitPlanCRC(ledger,planAmount(v),p.categoryBudgetCurrencies?.[id]||"CRC",categories.find(c=>c.id===id).type)));
+ const currentPlanned=currentPlans.some(v=>v===null)?null:currentPlans.reduce((n,v)=>n+v,0);
+ const currentSpent=actual===null||audit.budget.status==="review_required"?null:actual.filter(r=>currentKeys.has(r.period)&&categories.some(c=>c.id===r.categoryId)).reduce((n,r)=>n+r.amountCRC,0);
+ const pace={elapsedDays:Number(asOf.slice(8,10)),daysInMonth,plannedCRC:currentPlanned,actualCRC:currentSpent,consumedRatio:currentPlanned>0&&currentSpent!==null?currentSpent/currentPlanned:null};
+ const categoryStatus=rows.map(r=>({...r,remaining:r.plan===null||r.actual===null?null:r.plan-r.actual,status:r.plan===null||r.actual===null?"review":r.actual>r.plan?"exceeded":r.actual===0?"unused":"within"}));
+ return {month,selection:{level:selection.level,value:selection.value,label:selection.label,options:selection.options},categoryStatus,liquidity,pace,available:availableReadModel(ledger,audit,asOf,paydays),budget:rows,budgetRemaining:planned!==null&&spent!==null?planned-spent:null,flow:{income:valid?income:null,outflow:valid?outflow:null},budgetReview:audit.budget.status==="review_required",reimbursements:valid?reimbursements:null,flowNote:(selection.level==="period"?"Movimientos atribuidos al período financiero; ":"Movimientos por fecha calendario; ")+"reembolsos separados de ingresos, excluye transferencias de reservas y compras financiadas."};
+}
+
+
+return {dashboardReadModel};
+})();
+const demo=(()=>{
+const {createFinancialEngine}=engine;const {auditFinancialLedger,recordedCRC}=audit;const {dashboardReadModel}=shared;
+// Fixed fictional ledger, not a user's records.
+const demoDate="2026-12-15";
+function demoLedger(){
+ const periods=[];
+ for(const [month,prev,open] of [["10","09",100000],["11","10",null],["12","11",null]])for(const q of [1,2])periods.push({key:"demo-"+month+"-"+q,date:"2026-"+(q===1?prev+"-28":month+"-14"),budgetMonth:"2026-"+month,fortnight:q,quarter:"2026-T4",n:periods.length+1,opening:q===1?open:null,openingCurrency:"CRC",categoryBudgets:{food:30000,transport:10000},categoryBudgetCurrencies:{food:"CRC",transport:"CRC"}});
+ const movements=[
+ ["2026-10-01","Ingreso","income",80000,"CRC","demo-10-1"],["2026-10-05","Gasto","food",25000,"CRC","demo-10-1"],["2026-10-19","Gasto","transport",10000,"CRC","demo-10-2"],
+ ["2026-11-01","Ingreso","income",90000,"CRC","demo-11-1"],["2026-11-08","Gasto","food",30000,"CRC","demo-11-1"],["2026-11-17","Gasto","transport",15000,"CRC","demo-11-2"],
+ ["2026-12-01","Ingreso","income",200000,"CRC","demo-12-1"],["2026-12-03","Gasto","food",25000,"CRC","demo-12-1"],["2026-12-15","Gasto","transport",20,"USD","demo-12-2"]
+ ].map(([date,type,categoryId,amount,currency,period],i)=>({id:"demo-movement-"+i,seq:i+1,date,type,categoryId,amount,currency,period,...(currency==="USD"?{fxBuy:480,fxSell:500,fxDate:date}:{})}));
+ return {version:6.2,settings:{fxBuy:490,fxSell:510,fx:500,fxDate:demoDate,displayCurrency:"CRC"},periods,movements,categories:[{id:"food",name:"Alimentación",type:"Gasto",active:true},{id:"transport",name:"Transporte",type:"Gasto",active:true},{id:"income",name:"Ingreso de ejemplo",type:"Ingreso",active:true}],debts:[],reserves:[],reserveMovements:[],reconciliations:[],sharedCharges:[],projects:[]};
+}
+function demoReadModel(selection="month"){
+ if(!["month","period","quarter"].includes(selection))throw Error("Invalid demo interval");
+ const ledger=demoLedger(),asOf=demoDate,engine=createFinancialEngine({ledger,asOf}),audit=auditFinancialLedger({ledger,asOf});
+ const query=selection==="period"?{level:"period",value:"demo-12-2"}:selection==="quarter"?{level:"quarter",value:"2026-T4"}:{level:"month",value:"2026-12"};
+ const dashboard=dashboardReadModel(ledger,engine,audit,asOf,{first:14,second:28},query);
+ const movements=ledger.movements.filter(m=>m.date<=asOf&&(selection==="quarter"||selection==="period"&&m.period===query.value||selection==="month"&&m.date.startsWith("2026-12"))).reverse().map(m=>({...m,category:ledger.categories.find(c=>c.id===m.categoryId).name,crc:recordedCRC(m,m.type==="Ingreso"?"receive":"pay").value}));
+ return {dashboard,balance:audit.operatingBalance.status==="review_required"?null:audit.operatingBalance.evidenceCRC,movements,asOf};
+}
+
+return {demoReadModel};
+})();
+const {demoReadModel}=demo;
 // Authenticated, read-only visual rehearsal. Fixed fictional data only.
 const previewOrigin="https://olo-foundation-lab.one-less-one-rastro.workers.dev";
 const previewHeaders={"Cache-Control":"no-store, private","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'","Permissions-Policy":"camera=(), microphone=(), geolocation=()"};
 const previewViews=[["inicio","Inicio"],["presupuesto","Presupuesto"],["movimientos","Movimientos"]];
-const previewFixture=Object.freeze({opening:100000,income:200000,plan:60000,expense:25000});
-const previewMoney=n=>new Intl.NumberFormat("es-CR",{style:"currency",currency:"CRC",maximumFractionDigits:0}).format(n);
-function previewPage(profile,theme,view){
- const base="/preview/"+theme+"/",name=profile==="glory"?"Gloriana":"Daniel",f=previewFixture,m=previewMoney;
- const nav=previewViews.map(([id,label])=>'<form method="get" action="'+base+id+'"><button'+(id===view?' class="active" aria-current="page"':'')+'>'+label+'</button></form>').join("");
+const previewMoney=n=>!Number.isFinite(n)?"Por revisar":new Intl.NumberFormat("es-CR",{style:"currency",currency:"CRC",maximumFractionDigits:0}).format(n);
+function previewPage(profile,theme,view,selection="month"){
+ const base="/preview/"+theme+"/",name=profile==="glory"?"Gloriana":"Daniel",f=demoReadModel(selection),d=f.dashboard,m=previewMoney;
+ const nav=previewViews.map(([id,label])=>'<form method="get" action="'+base+id+(selection==='month'?'':'/'+selection)+'"><button'+(id===view?' class="active" aria-current="page"':'')+'>'+label+'</button></form>').join("");
  const card=(label,value)=>'<div class="card kpi"><div class="label">'+label+'</div><div class="value">'+m(value)+'</div></div>';
  const table=(headers,rows)=>'<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th scope="col">'+h+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
- const content=view==="inicio"?'<div class="preview-kpis">'+card("Saldo operativo",f.opening+f.income-f.expense)+card("Disponible estimado",f.opening+f.income-f.plan)+'</div><section class="v7-card"><h2>Vistazo mensual</h2>'+table(["Concepto","Monto"],[["Ingresos",m(f.income)],["Gastos",m(f.expense)],["Presupuesto de gastos",m(f.plan)]])+'</section>':view==="presupuesto"?'<section class="v7-card"><h2>Estado por categoría</h2>'+table(["Categoría","Plan","Real","Restante"],[["Alimentación",m(f.plan),m(f.expense),m(f.plan-f.expense)]])+'</section>':'<section class="v7-card">'+table(["Fecha","Tipo","Categoría","Monto"],[["2026-12-03","Gasto","Alimentación",m(f.expense)],["2026-12-01","Ingreso","Ingreso de ejemplo",m(f.income)]])+'</section>';
- return '<!doctype html><html lang="es" data-theme="'+theme+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>One Less One · Lab</title><link rel="stylesheet" href="/preview/style.css"><style>header nav form{display:contents}.preview-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.preview-kpis>*{min-width:0}.preview-kpis .value{font-size:clamp(1.1rem,2vw,1.65rem);overflow-wrap:anywhere}.preview-content{display:grid;gap:12px;min-width:0}.preview-content .table-wrap{max-width:100%;overflow-x:auto}.preview-content .v7-card{min-width:0}.preview-note{color:var(--muted);font-size:.8rem;margin-bottom:16px} .preview-tools{display:flex;align-items:center;gap:6px}.preview-tools form{margin:0}#olo-profile-lab header .topbar>.preview-tools form button{color:var(--text)!important;background:var(--surface)!important;border:1px solid var(--border)!important;border-radius:6px;padding:7px 9px;font-weight:500;white-space:nowrap;opacity:1}#olo-profile-lab header .topbar>.preview-tools form button:hover{background:var(--surface-hover)!important}#olo-profile-lab header .topbar>.preview-tools form button:focus-visible{outline:2px solid var(--text);outline-offset:2px}#olo-profile-lab .preview-content td:last-child{text-align:right;font-variant-numeric:tabular-nums}#olo-profile-lab .preview-content th:last-child{text-align:right}@media(max-width:480px){.preview-kpis{grid-template-columns:1fr}}</style></head><body><div id="olo-profile-lab" class="app"><header><div class="topbar"><div class="brand" aria-label="One Less One, by rastro."><div class="r8-brand-lockup"><span class="r8-wordmark">One Less One</span><span class="r8-byline">by <strong>rastro.</strong></span></div><small class="brand-version">Lab</small></div><nav id="nav">'+nav+'</nav><div class="header-actions one-utility-bar preview-tools"><form method="get" action="/preview/'+(theme==="light"?"dark":"light")+'/'+view+'"><button aria-label="Cambiar tema">'+(theme==="light"?"Oscuro":"Claro")+'</button></form><form method="post" action="/auth/logout"><button>Cerrar sesión</button></form></div></div></header><main><section class="view active"><div class="v7-page-head"><div><h1>'+previewViews.find(x=>x[0]===view)[1]+'</h1><p class="preview-note">Lab · '+name+' · Datos ficticios · Solo consulta · Diciembre 2026</p></div></div><div class="preview-content">'+content+'</div></section></main></div></body></html>';
+ const select='<div class="preview-filter" role="group" aria-label="Período de consulta">'+[["month","Mes"],["period","Quincena financiera"],["quarter","Trimestre"]].map(([id,label])=>'<form method="get" action="'+base+view+(id==="month"?"":"/"+id)+'"><button class="btn secondary"'+(selection===id?' aria-current="true"':'')+'>'+label+'</button></form>').join("")+'</div>';
+ const pace=(label,ratio)=>'<div class="preview-pace"><span>'+label+'</span><strong>'+(Number.isFinite(ratio)?Math.round(ratio*100)+"%":"Por revisar")+'</strong><div class="preview-track"><i style="width:'+Math.max(0,Math.min(100,Number.isFinite(ratio)?ratio*100:0))+'%"></i></div></div>';
+ const pts=d.liquidity.filter(p=>Number.isFinite(p.balanceCRC));
+ const min=Math.min(0,...pts.map(p=>p.balanceCRC)),max=Math.max(1,...pts.map(p=>p.balanceCRC)),x=i=>pts.length===1?180:35+i*290/(pts.length-1),y=v=>15+(max-v)/(max-min||1)*100;
+ const liquidity=pts.length?'<svg viewBox="0 0 360 150" role="img" aria-label="Evolución del saldo operativo" style="width:100%;max-height:200px"><polyline points="'+pts.map((p,i)=>x(i)+','+y(p.balanceCRC)).join(" ")+'" fill="none" stroke="currentColor" stroke-width="2"/>'+pts.map((p,i)=>'<circle cx="'+x(i)+'" cy="'+y(p.balanceCRC)+'" r="4" fill="currentColor"><title>'+p.date+' · '+m(p.balanceCRC)+'</title></circle><text x="'+x(i)+'" y="145" font-size="10" text-anchor="middle" fill="currentColor">'+p.label+'</text>').join("")+'</svg><details><summary>Consultar valores</summary>'+table(["Fecha","Saldo"],pts.map(p=>[p.date,m(p.balanceCRC)]))+'</details>':'<p>Sin saldo verificable.</p>';
+ const categories=table(["Categoría","Plan","Real","Restante"],d.categoryStatus.map(r=>[r.name,m(r.plan),m(r.actual),m(r.remaining)]));
+ const overview=table(["Concepto","Monto"],[["Ingresos",m(d.flow.income)],["Egresos",m(d.flow.outflow)],["Restante presupuestado",m(d.budgetRemaining)]]);
+ const content=view==="inicio"?'<div class="preview-kpis">'+card("Saldo operativo al 15 dic.",f.balance)+card("Disponible estimado",d.available.availableCRC)+'</div><div class="preview-kpis"><section class="v7-card"><h2>Evolución del saldo operativo</h2>'+liquidity+'</section><section class="v7-card"><h2>Ritmo de gasto</h2>'+pace("Tiempo transcurrido",d.pace.elapsedDays/d.pace.daysInMonth)+pace("Presupuesto consumido",d.pace.consumedRatio)+'</section></div>'+select+'<div class="preview-kpis"><section class="v7-card"><h2>Vistazo del período</h2>'+overview+'</section><section class="v7-card"><h2>Estado por categoría</h2>'+categories+'</section></div>':view==="presupuesto"?select+'<section class="v7-card"><h2>Estado por categoría</h2>'+categories+'</section>':select+'<section class="v7-card">'+table(["Fecha","Tipo","Categoría","Importe original","Equivalente histórico CRC"],f.movements.map(r=>[r.date,r.type,r.category,r.currency==="USD"?"$"+r.amount:m(r.amount),m(r.crc)]))+'</section>';
+ return '<!doctype html><html lang="es" data-theme="'+theme+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>One Less One · Lab</title><link rel="stylesheet" href="/preview/style.css"><style>header nav form{display:contents}.preview-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.preview-kpis>*{min-width:0}.preview-kpis .value{font-size:clamp(1.1rem,2vw,1.65rem);overflow-wrap:anywhere}.preview-content{display:grid;gap:12px;min-width:0}.preview-content .table-wrap{max-width:100%;overflow-x:auto}.preview-content .v7-card{min-width:0}.preview-note{color:var(--muted);font-size:.8rem;margin-bottom:16px} .preview-tools{display:flex;align-items:center;gap:6px}.preview-tools form{margin:0}.preview-filter{display:flex;gap:6px;flex-wrap:wrap}.preview-filter form{margin:0}.preview-filter button[aria-current]{font-weight:700;border-color:var(--text)}.preview-pace{display:grid;grid-template-columns:1fr auto;gap:8px;margin:18px 0}.preview-track{grid-column:1/-1;height:6px;background:var(--border);border-radius:4px;overflow:hidden}.preview-track i{display:block;height:100%;background:var(--text)}#olo-profile-lab header .topbar>.preview-tools form button{color:var(--text)!important;background:var(--surface)!important;border:1px solid var(--border)!important;border-radius:6px;padding:7px 9px;font-weight:500;white-space:nowrap;opacity:1}#olo-profile-lab header .topbar>.preview-tools form button:hover{background:var(--surface-hover)!important}#olo-profile-lab header .topbar>.preview-tools form button:focus-visible{outline:2px solid var(--text);outline-offset:2px}#olo-profile-lab .preview-content td:last-child{text-align:right;font-variant-numeric:tabular-nums}#olo-profile-lab .preview-content th:last-child{text-align:right}@media(max-width:480px){.preview-kpis{grid-template-columns:1fr}}</style></head><body><div id="olo-profile-lab" class="app"><header><div class="topbar"><div class="brand" aria-label="One Less One, by rastro."><div class="r8-brand-lockup"><span class="r8-wordmark">One Less One</span><span class="r8-byline">by <strong>rastro.</strong></span></div><small class="brand-version">Lab</small></div><nav id="nav">'+nav+'</nav><div class="header-actions one-utility-bar preview-tools"><form method="get" action="/preview/'+(theme==="light"?"dark":"light")+'/'+view+(selection==='month'?'':'/'+selection)+'"><button aria-label="Cambiar tema">'+(theme==="light"?"Oscuro":"Claro")+'</button></form><form method="post" action="/auth/logout"><button>Cerrar sesión</button></form></div></div></header><main><section class="view active"><div class="v7-page-head"><div><h1>'+previewViews.find(x=>x[0]===view)[1]+'</h1><p class="preview-note">Lab · '+name+' · Datos ficticios · Solo consulta · Diciembre 2026</p></div></div><div class="preview-content">'+content+'</div></section></main></div></body></html>';
 }
 function createRealLabPreview({auth,css}={}){
  if(typeof auth?.fetch!=="function"||typeof css!=="string"||!css.length)throw Error("Preview configuration required");
@@ -202,7 +857,7 @@ function createRealLabPreview({auth,css}={}){
    // Navigation link only; the preview route independently verifies session.
    return new Response(body.replace('<button>Cerrar sesión</button></form>','<button>Cerrar sesión</button></form><p><a href="/preview">Abrir Lab</a></p>'),{status:r.status,headers:r.headers});
   }
-  const path=u.pathname,match=/^\/preview\/(light|dark)\/(inicio|presupuesto|movimientos)$/.exec(path);
+  const path=u.pathname,match=/^\/preview\/(light|dark)\/(inicio|presupuesto|movimientos)(?:\/(period|quarter))?$/.exec(path);
   if(u.search||!(path==="/preview"||path==="/preview/style.css"||match))return reply(404,"Not found");
   if(request.method!=="GET")return reply(405,"Method not allowed");
   try{
@@ -212,7 +867,7 @@ function createRealLabPreview({auth,css}={}){
    if(!["daniel","glory"].includes(actor.profile))return reply(401,"Volvé a ingresar al Lab.");
    if(path==="/preview")return reply(303,null,"text/plain; charset=utf-8",{Location:"/preview/light/inicio"});
    if(path==="/preview/style.css")return reply(200,css,"text/css; charset=utf-8");
-   return reply(200,previewPage(actor.profile,match[1],match[2]),"text/html; charset=utf-8");
+   return reply(200,previewPage(actor.profile,match[1],match[2],match[3]),"text/html; charset=utf-8");
   }catch{return reply(503,"Lab no disponible")}
  }};
 }

@@ -75,7 +75,7 @@ for(const [name,viewport] of [["desktop",{width:1440,height:900}],["mobile",{wid
 }
 test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encrypted backup round-trip",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
- const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/service/capital-operations.mjs","/foundation/app/src/service/budget-calendar.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/service/capital-operations.mjs","/foundation/app/src/service/budget-calendar.mjs","/foundation/app/src/service/dashboard-read-model.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
   if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Isolated financial rehearsal</title>"});
@@ -103,7 +103,7 @@ test("F3.7 Chromium: real IndexedDB, financial audit, pending changes and encryp
 test("F4.3 Chromium: shared V12 header, distinct preferences, actual read-only financial view and session lock",async t=>{
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"service/dashboard-read-model.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
@@ -248,7 +248,7 @@ test("F5.2.5 Chromium: all eight shared Lab modules visible, operable and bounde
  for(const profile of ["daniel","glory"]){
  const context=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"service/dashboard-read-model.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();
   return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))});
@@ -284,7 +284,7 @@ test("F5.2.5 Chromium: all eight shared Lab modules visible, operable and bounde
 
 test("F5.3.3 Chromium: encrypted financial cache persists across document reload without plaintext fallback",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
- const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/service/capital-operations.mjs","/foundation/app/src/service/budget-calendar.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set(["/foundation/app/src/service/module-read-model.mjs","/foundation/app/src/service/specialized-operations.mjs","/foundation/app/src/service/capital-operations.mjs","/foundation/app/src/service/budget-calendar.mjs","/foundation/app/src/service/dashboard-read-model.mjs","/foundation/app/src/profile/profile-context.mjs","/foundation/app/src/service/lab-application.mjs","/foundation/app/src/engine/financial-engine.mjs","/foundation/app/src/engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{
   const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
   if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:"<!doctype html><title>Encrypted synthetic rehearsal</title>"});
@@ -319,7 +319,7 @@ test("F5.3.3 Chromium: encrypted financial cache persists across document reload
 test("Foundation closure Chromium: strict session lock clears already-rendered money and dialogs before the next command",async t=>{
  const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
  const base="/foundation/app/src/",shell=base+"ui/profile-lab.html";
- const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"ui/lab-bootstrap.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
+ const allowed=new Set([shell,base+"styles/app.css",base+"ui/profile-ui.mjs",base+"ui/lab-bootstrap.mjs",base+"profile/profile-context.mjs",base+"profile/ui-preferences.mjs",base+"service/lab-application.mjs",base+"service/module-read-model.mjs",base+"service/specialized-operations.mjs",base+"service/capital-operations.mjs",base+"service/budget-calendar.mjs",base+"service/dashboard-read-model.mjs",base+"engine/financial-engine.mjs",base+"engine/financial-audit.mjs","/src/foundation/local/ledger-cache.mjs","/src/foundation/local/encrypted-ledger-store.mjs","/src/foundation/local/encrypted-vault.mjs","/src/foundation/local/sync-engine.mjs","/src/foundation/backup-codec.js","/src/foundation/backup-storage.js"]);
  await context.route("**/*",async route=>{const u=new URL(route.request().url());if(u.origin===origin&&u.pathname==="/auth/session"){assert.equal(route.request().headers()["x-olo-session-policy"],"strict-encrypted-lab");return route.fulfill({contentType:"application/json",body:JSON.stringify({profile:"daniel",sessionBinding:"a".repeat(64),expiresAt:10000})})}if(u.origin!==origin||!allowed.has(u.pathname))return route.abort();return route.fulfill({contentType:u.pathname.endsWith(".html")?"text/html":u.pathname.endsWith(".css")?"text/css":"application/javascript",body:fs.readFileSync(path.join(root,u.pathname.slice(1)))})});
  const page=await context.newPage();await page.goto(origin+shell);
  for(const f of ["backup-codec.js","backup-storage.js"])await page.addScriptTag({url:origin+"/src/foundation/"+f});
@@ -531,4 +531,20 @@ test("V20 authenticated visual preview navigation and responsive layout without 
   await page.getByRole("button",{name:"Cambiar tema"}).click();assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
   await assertUtilityContrast();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));await context.close();
  }
+});
+
+test("V20 preview interval changes audited fictional flows while current balance stays stable",async t=>{
+ const {createRealLabPreview}=await import("../src/foundation/runtime/real-lab-preview.mjs");
+ const host="https://olo-foundation-lab.one-less-one-rastro.workers.dev",css=fs.readFileSync(path.join(root,"foundation/app/src/styles/app.css"),"utf8");
+ const worker=createRealLabPreview({css,auth:{async fetch(){return Response.json({profile:"daniel"})}}});
+ const context=await browser.newContext({viewport:{width:390,height:900},serviceWorkers:"block"});t.after(()=>context.close());
+ await context.route("**/*",async route=>{const req=route.request();if(new URL(req.url()).origin!==host)return route.abort();const r=await worker.fetch(new Request(req.url(),{method:req.method()}),{});return route.fulfill({status:r.status,headers:Object.fromEntries(r.headers),body:await r.text()})});
+ const page=await context.newPage();await page.goto(host+"/preview/light/inicio");
+ const balance=await page.locator(".preview-kpis .value").first().innerText();
+ await page.getByRole("button",{name:"Quincena financiera",exact:true}).click();
+ assert.equal(await page.locator(".preview-kpis .value").first().innerText(),balance);
+ await page.getByRole("button",{name:"Movimientos",exact:true}).click();
+ assert.equal(await page.locator("tbody tr").count(),1);assert.match(await page.locator("tbody").innerText(),/\$20/);
+ await page.getByRole("button",{name:"Trimestre",exact:true}).click();assert.equal(await page.locator("tbody tr").count(),9);
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
 });

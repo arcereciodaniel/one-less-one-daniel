@@ -32,3 +32,16 @@ test("V20 preview validates session every request, restricts methods and serves 
  }
  profile=null;assert.equal((await call("/preview/dark/movimientos")).status,401);
 });
+
+test("V20 fictional preview uses audited shared financial engine, historical FX and independent consultation intervals",async()=>{
+ const {demoReadModel}=await import("../src/foundation/runtime/preview-demo-model.mjs");
+ const month=demoReadModel("month"),period=demoReadModel("period"),quarter=demoReadModel("quarter");
+ assert.equal(month.balance,355000);assert.equal(period.balance,month.balance);assert.equal(quarter.balance,month.balance);
+ assert.equal(month.dashboard.flow.income,200000);assert.equal(month.dashboard.flow.outflow,35000);
+ assert.equal(month.dashboard.pace.actualCRC,35000);assert.equal(month.dashboard.pace.plannedCRC,80000);
+ assert.equal(month.movements.find(x=>x.currency==="USD").crc,10000);
+ assert.equal(period.dashboard.flow.outflow,10000);assert.equal(period.dashboard.flow.income,0);
+ assert.equal(quarter.dashboard.flow.income,370000);
+ assert.equal(month.dashboard.available.availableCRC,325000);
+ assert.equal(month.dashboard.liquidity.at(-1).balanceCRC,month.balance);
+});

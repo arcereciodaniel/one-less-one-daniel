@@ -7,7 +7,7 @@ const shell="foundation/app/src/ui/profile-lab.html";
 const files=[
  "foundation/app/src/styles/app.css","foundation/app/src/ui/lab-entry.mjs","foundation/app/src/ui/lab-bootstrap.mjs","foundation/app/src/ui/profile-ui.mjs",
  "foundation/app/src/profile/profile-context.mjs","foundation/app/src/profile/ui-preferences.mjs",
- "foundation/app/src/service/lab-application.mjs","foundation/app/src/service/module-read-model.mjs","foundation/app/src/service/specialized-operations.mjs","foundation/app/src/service/capital-operations.mjs","foundation/app/src/service/budget-calendar.mjs",
+ "foundation/app/src/service/lab-application.mjs","foundation/app/src/service/module-read-model.mjs","foundation/app/src/service/specialized-operations.mjs","foundation/app/src/service/capital-operations.mjs","foundation/app/src/service/budget-calendar.mjs","foundation/app/src/service/dashboard-read-model.mjs",
  "foundation/app/src/engine/financial-engine.mjs","foundation/app/src/engine/financial-audit.mjs",
  "src/foundation/local/ledger-cache.mjs","src/foundation/local/encrypted-ledger-store.mjs","src/foundation/local/encrypted-vault.mjs","src/foundation/local/sync-engine.mjs","src/foundation/backup-codec.js","src/foundation/backup-storage.js"
 ];
