@@ -20,3 +20,13 @@ function setup(t){
 test("V20 real auth-only bundle is exact and contains no ledger API",()=>{const bundled=readFileSync(new URL("../foundation/worker/auth-only.mjs",import.meta.url),"utf8");assert.equal(bundled,authOnlyBundle());assert(!bundled.includes("/api/v1/"));assert(!bundled.includes("console.log"))});
 test("V20 auth-only pilot blocks all finance routes and unapproved origins",async t=>{const x=setup(t);for(const method of ["GET","PUT","POST"])for(const scope of ["lab","production"])assert.equal((await x.call("/api/v1/"+scope+"/ledger",{method})).status,404);assert.equal((await x.call("/auth/session")).status,401);assert.equal((await x.call("/")).status,200);assert.equal((await x.call("/?x=1")).status,404);assert.equal((await x.call("/",{},{...x.env,OLO_GOOGLE_SUB_GLORY:"synthetic-glory"})).status,503);assert.equal((await x.call("/",{},{...x.env,PRODUCTION_DB:{}})).status,503)});
 test("V20 auth-only start requires private token, same origin and Lab identity",async t=>{const x=setup(t);assert.equal((await x.start("b".repeat(64))).status,403);assert.equal((await x.start(secret,"https://wrong.invalid")).status,403);assert.equal(x.db.prepare("SELECT count(*) n FROM olo_login_challenge").get().n,0);const r=await x.start(secret);assert.equal(r.status,303);assert.equal(new URL(r.headers.get("location")).searchParams.get("scope"),"openid");assert(!r.headers.get("location").includes(secret));assert.equal(x.db.prepare("SELECT count(*) n FROM olo_login_challenge").get().n,1);assert.equal((await x.call("/auth/google/callback?error=access_denied")).status,403);x.db.exec("DROP TRIGGER olo_auth_identity_no_delete; DELETE FROM olo_auth_identity");assert.equal((await x.start(secret)).status,503)});
+
+test("V20 login document preserves same-origin form Origin but auth responses suppress referrer",async t=>{
+ const x=setup(t),page=await x.call("/");
+ assert.equal(page.headers.get("referrer-policy"),"same-origin");
+ assert.equal((await x.start(secret,"null")).status,403);
+ assert.equal((await x.start(secret,"")).status,403);
+ assert.equal(x.db.prepare("SELECT count(*) n FROM olo_login_challenge").get().n,0);
+ const r=await x.start(secret);assert.equal(r.status,303);assert.equal(r.headers.get("referrer-policy"),"no-referrer");
+ assert.equal((await x.call("/auth/google/callback?error=access_denied")).headers.get("referrer-policy"),"no-referrer");
+});

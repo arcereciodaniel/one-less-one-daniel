@@ -468,3 +468,25 @@ test("Foundation browser end-to-end: verified host, signed synthetic sessions, t
  const cross=await call("/api/v1/lab/ledger","GET",glory.cookie,{"X-OLO-Expected-Profile":"daniel","X-OLO-Session-Binding":glory.binding});assert.equal(cross.status,403);
  assert.equal(count(d),2);assert.equal(count(g),1);
 });
+
+test("V20 auth-only HTML form sends same origin and reaches synthetic Google redirect",async t=>{
+ const {createRealLabAuthOnly}=await import("../src/foundation/runtime/real-lab-auth-only.mjs");
+ const host="https://olo-foundation-lab.one-less-one-rastro.workers.dev",key="a".repeat(64);
+ let inserts=0,postOrigin;
+ const db={prepare(sql){return {async first(){return {environment:"lab",storage_schema:1}},bind(){return {async run(){if(sql.startsWith("INSERT INTO olo_login_challenge"))inserts++;return {success:true}}}}}}};
+ const env={OLO_AUTH_LAB:db,OLO_GOOGLE_CLIENT_ID:"synthetic.apps.googleusercontent.com",OLO_GOOGLE_CLIENT_SECRET:"synthetic",OLO_GOOGLE_SUB_DANIEL:"synthetic-daniel",OLO_LAB_DIAGNOSTIC_TOKEN:key};
+ const worker=createRealLabAuthOnly({fetcher:async()=>{throw Error("No real Google calls")}});
+ const context=await browser.newContext({serviceWorkers:"block"});t.after(()=>context.close());
+ await context.route("**/*",async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin==="https://accounts.google.com")return route.fulfill({status:200,contentType:"text/html",body:"Synthetic Google"});
+  if(url.origin!==host)return route.abort();
+  const headers=await req.allHeaders(),method=req.method();
+  if(method==="POST")postOrigin=headers.origin;
+  const response=await worker.fetch(new Request(req.url(),{method,headers,...(method==="POST"?{body:req.postDataBuffer()}: {})}),env);
+  return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+ });
+ const page=await context.newPage();await page.goto(host+"/");await page.locator("#key").fill(key);
+ await Promise.all([page.waitForURL("https://accounts.google.com/**"),page.getByRole("button",{name:"Continuar con Google"}).click()]);
+ assert.equal(postOrigin,host);assert.equal(inserts,1);assert.equal(await page.locator("body").innerText(),"Synthetic Google");
+});
