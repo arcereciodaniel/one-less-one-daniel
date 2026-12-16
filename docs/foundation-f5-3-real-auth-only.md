@@ -7,3 +7,5 @@ Before manual deployment: require green CI at exact commit, confirm temporary re
 ## Real browser form correction
 
 Operator saw the login document, then `Acceso no autorizado` before Google. Likely cause: no-referrer on the HTML document can serialize the Origin header as null for form POSTs (MDN Referrer-Policy). Use same-origin only on the root HTML; retain no-referrer on OAuth redirects, callbacks and errors. Never accept null or missing Origin, and retain token verification. Added header and real Chromium form-navigation regression with synthetic Google. Live retest remains required after exact-commit CI. No secrets or production changes.
+
+CI 49680000802: 235 technical passed; 9/10 Chromium passed. New form test reached Google's actual invalid_client page using synthetic credentials because redirect interception did not contain the navigation. Repair only the harness: capture the Worker 303 response and verify origin, state insertion and exact OAuth target without following the redirect; abort all external requests. Real Worker bundle unchanged. Live OAuth acceptance remains pending.
