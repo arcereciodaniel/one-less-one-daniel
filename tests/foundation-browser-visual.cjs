@@ -497,3 +497,27 @@ test("V20 auth-only HTML form sends same origin and generates correct Google red
  const url=new URL(redirect);assert.equal(url.origin,"https://accounts.google.com");assert.equal(url.pathname,"/o/oauth2/v2/auth");
  assert.equal(url.searchParams.get("client_id"),env.OLO_GOOGLE_CLIENT_ID);assert.equal(url.searchParams.get("redirect_uri"),host+"/auth/google/callback");assert.equal(url.searchParams.get("scope"),"openid");assert.equal(url.searchParams.get("code_challenge_method"),"S256");assert(!redirect.includes(key));
 });
+
+test("V20 authenticated visual preview navigation and responsive layout without ledger access",async t=>{
+ const {createRealLabPreview}=await import("../src/foundation/runtime/real-lab-preview.mjs");
+ const host="https://olo-foundation-lab.one-less-one-rastro.workers.dev";
+ const css=fs.readFileSync(path.join(root,"foundation/app/src/styles/app.css"),"utf8");
+ const worker=createRealLabPreview({css,auth:{async fetch(request){
+  assert.equal(new URL(request.url).pathname,"/auth/session");return Response.json({profile:"daniel"});
+ }}});
+ for(const width of [1440,390]){
+  const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:"block"});t.after(()=>context.close());
+  await context.route("**/*",async route=>{
+   const req=route.request();if(new URL(req.url()).origin!==host)return route.abort();
+   const response=await worker.fetch(new Request(req.url(),{method:req.method(),headers:await req.allHeaders()}),{});
+   return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+  });
+  const page=await context.newPage();await page.goto(host+"/preview/light/inicio");await page.getByRole("heading",{name:"Inicio",exact:true}).waitFor();
+  for(const label of ["Presupuesto","Movimientos","Inicio"]){
+   await page.getByRole("button",{name:label,exact:true}).click();await page.getByRole("heading",{name:label,exact:true}).waitFor();
+   assert(await page.getByText(/Datos ficticios/).isVisible());
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
+  }
+  await page.getByRole("button",{name:"Cambiar tema"}).click();assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");await context.close();
+ }
+});
