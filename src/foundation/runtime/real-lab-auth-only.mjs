@@ -19,6 +19,12 @@ async function labMatches(expected,provided){
  const b=await crypto.subtle.importKey("raw",enc.encode(provided),alg,false,["verify"]);
  return crypto.subtle.verify("HMAC",b,await crypto.subtle.sign("HMAC",a,msg),msg);
 }
+// Cloudflare compatibility: manual never follows redirects; reject non-2xx explicitly.
+async function labProviderFetch(fetcher,url,options){
+ const response=await fetcher(url,{...options,redirect:"manual"});
+ if(!response.ok||response.status<200||response.status>=300||response.redirected)throw Error("Identity provider response rejected");
+ return response;
+}
 export function createRealLabAuthOnly({fetcher=fetch,clock}={}){
  return {async fetch(request,env){
   try{
@@ -35,7 +41,7 @@ export function createRealLabAuthOnly({fetcher=fetch,clock}={}){
    if(!db||db===env.OLO_DANIEL_LAB||db===env.OLO_GLORY_LAB)return labReply(503,"Lab no disponible");
    const identity=await db.prepare("SELECT environment,storage_schema FROM olo_auth_identity WHERE singleton=1").first();
    if(identity?.environment!=="lab"||identity.storage_schema!==1)return labReply(503,"Lab no disponible");
-   const auth=createGoogleAuth({origin:labOrigin,clientId:env.OLO_GOOGLE_CLIENT_ID,clientSecret:env.OLO_GOOGLE_CLIENT_SECRET,subjects:{daniel:env.OLO_GOOGLE_SUB_DANIEL},allowDanielOnly:true,store:authStore(db),fetcher,...(clock?{clock}:{})});
+   const auth=createGoogleAuth({origin:labOrigin,clientId:env.OLO_GOOGLE_CLIENT_ID,clientSecret:env.OLO_GOOGLE_CLIENT_SECRET,subjects:{daniel:env.OLO_GOOGLE_SUB_DANIEL},allowDanielOnly:true,store:authStore(db),fetcher:(url,options)=>labProviderFetch(fetcher,url,options),...(clock?{clock}:{})});
    if(route==="/")return labHTML(await auth.authenticate(request));
    // The password form is consumed above; auth receives only the headers.
    if(route==="/auth/google/start")return auth.handle(new Request(request.url,{method,headers:request.headers}));
