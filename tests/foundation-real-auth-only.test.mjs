@@ -47,3 +47,39 @@ test("V20 real Lab provider uses compatible manual redirect mode and fails close
   assert.equal(x.db.prepare("SELECT count(*) n FROM olo_login_challenge").get().n,0);
  }
 });
+
+test("V20 dual-profile Lab configuration requires explicit mode and distinct subjects",async t=>{
+ const x=setup(t);
+ for(const env of [{...x.env,OLO_LAB_AUTH_MODE:"invalid"},{...x.env,OLO_LAB_AUTH_MODE:"dual-profile"},{...x.env,OLO_LAB_AUTH_MODE:"dual-profile",OLO_GOOGLE_SUB_GLORY:x.env.OLO_GOOGLE_SUB_DANIEL},{...x.env,OLO_GOOGLE_SUB_GLORY:"synthetic-glory"}])assert.equal((await x.call("/",{},env)).status,503);
+ const dual={...x.env,OLO_LAB_AUTH_MODE:"dual-profile",OLO_GOOGLE_SUB_GLORY:"synthetic-glory"};
+ assert.equal((await x.call("/",{},dual)).status,200);assert.equal((await x.call("/auth/session",{},dual)).status,401);
+ assert.equal((await x.call("/api/v1/lab/ledger",{},dual)).status,404);
+});
+test("V20 real auth-only dual-profile signed login, profile labels, isolation and independent logout",async t=>{
+ const enc=new TextEncoder(),b64=x=>Buffer.from(x).toString("base64url");
+ const {privateKey,publicKey}=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]);
+ const jwk={...await crypto.subtle.exportKey("jwk",publicKey),kid:"synthetic-dual",alg:"RS256",use:"sig"};
+ let nonce,subject;
+ const x=setup(t,async(url,init)=>{
+  assert.equal(init.redirect,"manual");
+  if(url==="https://www.googleapis.com/oauth2/v3/certs")return Response.json({keys:[jwk]});
+  assert.equal(url,"https://oauth2.googleapis.com/token");
+  const now=Math.floor(Date.now()/1000),h=b64(JSON.stringify({alg:"RS256",kid:jwk.kid})),p=b64(JSON.stringify({iss:"https://accounts.google.com",aud:x.env.OLO_GOOGLE_CLIENT_ID,sub:subject,nonce,iat:now,exp:now+3600}));
+  const sig=await crypto.subtle.sign("RSASSA-PKCS1-v1_5",privateKey,enc.encode(h+"."+p));return Response.json({id_token:h+"."+p+"."+b64(sig)});
+ });
+ const dual={...x.env,OLO_LAB_AUTH_MODE:"dual-profile",OLO_GOOGLE_SUB_GLORY:"synthetic-glory"};
+ async function login(sub,env=dual){subject=sub;const start=await x.start(secret,origin,env);assert.equal(start.status,303);const url=new URL(start.headers.get("location"));nonce=url.searchParams.get("nonce");const cookie=start.headers.getSetCookie()[0].split(";")[0];return x.call("/auth/google/callback?code=synthetic&state="+url.searchParams.get("state"),{headers:{cookie}},env)}
+ const sessions=[];
+ for(const [sub,profile,label] of [[dual.OLO_GOOGLE_SUB_DANIEL,"daniel","Daniel"],[dual.OLO_GOOGLE_SUB_GLORY,"glory","Gloriana"]]){
+  const result=await login(sub);assert.equal(result.status,303);
+  const cookie=result.headers.getSetCookie().find(c=>c.startsWith("__Host-olo_session=")).split(";")[0];sessions.push(cookie);
+  assert.deepEqual(await (await x.call("/auth/session",{headers:{cookie}},dual)).json(),{profile});
+  assert.match(await (await x.call("/",{headers:{cookie}},dual)).text(),new RegExp("Sesión de "+label+" verificada"));
+  for(const scope of ["lab","production"])assert.equal((await x.call("/api/v1/"+scope+"/ledger",{headers:{cookie}},dual)).status,404);
+ }
+ assert.equal((await login("unapproved")).status,403);assert.equal((await login(dual.OLO_GOOGLE_SUB_GLORY,x.env)).status,403);
+ assert.equal((await x.call("/auth/session",{headers:{cookie:sessions[1]}},x.env)).status,401);
+ assert.equal((await x.call("/auth/logout",{method:"POST",headers:{origin,cookie:sessions[0]}},dual)).status,303);
+ assert.equal((await x.call("/auth/session",{headers:{cookie:sessions[0]}},dual)).status,401);
+ assert.deepEqual(await (await x.call("/auth/session",{headers:{cookie:sessions[1]}},dual)).json(),{profile:"glory"});
+});
